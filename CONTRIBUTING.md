@@ -25,15 +25,23 @@ the decision. A milestone tracks delivery, not acceptance of a proposal.
 
 1. Start a focused branch from `main`. Read the relevant decisions and
    [engineering rules](.agents/skills/gategoblin-engineering/SKILL.md).
-2. Run `nix develop` and then `just` to list the available checks. Run
-   `just check` before pushing. CI uses the same recipes. During bootstrap
-   these check Markdown, workflow syntax, Nix formatting and flake evaluation.
-3. Use [Conventional Commits](https://www.conventionalcommits.org/). Give
+2. Enter `nix develop`. Run `just setup` once per checkout to install locked
+   dependencies and Lefthook. After a lockfile change, run `just install`.
+3. Run `just check` before pushing. CI runs `just install check` with full
+   Git history. Run `just` to list individual checks.
+4. Use [Conventional Commits](https://www.conventionalcommits.org/). Give
    the pull request a conventional title too, since a squash uses it as the
    commit subject. Link the issue, summarize the behavior and show evidence.
-4. Merge a passing pull request by rebase or squash. Preserve breaking
+5. Merge a passing pull request by rebase or squash. Preserve breaking
    change markers in the resulting commit. Close the issue when its acceptance
    criteria are met.
+
+Before a commit, Lefthook runs `just scan-staged` on additions in the Git
+index. Before a push, it runs `just typecheck lint architecture test`. Keep Nix
+on Git's `PATH` so hooks can enter the pinned shell. `just scan` checks text
+patches and commit messages reachable from `HEAD`, including merges. A later
+deletion does not clear an earlier finding. Both scans use Betterleaks V2
+with redacted reports and provider validation and analysis disabled.
 
 ## Prepare a release
 

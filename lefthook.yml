@@ -1,0 +1,14 @@
+assert_lefthook_installed: true
+# Outside the dev shell, enter it so Git hooks can find the pinned tools.
+# Inside it, LEFTHOOK_BIN from flake.nix takes precedence over this launcher.
+lefthook: nix develop -c lefthook
+
+pre-commit:
+  jobs:
+    - name: Scan staged additions for secrets
+      run: just scan-staged
+
+pre-push:
+  jobs:
+    - name: Check types, lint, module boundaries and behavior
+      run: just typecheck lint architecture test

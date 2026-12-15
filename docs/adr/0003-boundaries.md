@@ -25,8 +25,9 @@ OpenCode, filesystem state and external services.
 
 Propose graph checks with the first TypeScript modules. Compose adapters at
 the entry point. Keep the protection and review cores independent of adapters
-and each other. Only adapters may import the OpenCode SDK. Reject cycles and
-production imports of tests.
+and each other. Reserve Node and Bun built-ins for use outside the cores.
+Only the OpenCode adapter may import the SDK in production. Reject cycles
+and production imports of tests.
 
 ## Consequences
 
@@ -35,6 +36,8 @@ client screens requests. Test that behavior at the receiving endpoint.
 
 ## Confirmation
 
-Show that a legal adapter import passes. Introduce a temporary indirect
-protection-to-review import via a helper and a direct SDK import in the core.
-Both must fail the same check locally and in CI. Remove the violations.
+Run `just architecture lint` on the checkout. The [boundary test](../../tests/architecture.test.ts)
+also runs both checks on a temporary project. SDK and runtime access in the
+OpenCode adapter must pass. Each forbidden dependency must fail, including a
+type-only path through a helper. Lint must reject console output and runtime
+access through `globalThis` or `import.meta` in the core.

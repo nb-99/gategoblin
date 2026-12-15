@@ -23,19 +23,26 @@ maintained rules and reproducible binaries on macOS and Linux.
 
 ## Decision outcome
 
-Propose evaluating a pinned Betterleaks V2 build first. Keep Gitleaks as a
-comparison baseline. Decide separately for each job after the evaluation.
+Trial pinned Betterleaks V2 for staged additions and Git history. Propose
+evaluating it for runtime redaction against Gitleaks separately.
 Disable external validation and analysis. Keep runtime rules independent of
 untrusted workspace settings and repository fixture exceptions.
 
 ## Consequences
 
 One engine reduces maintenance but shares blind spots. A prerelease requires
-explicit upgrade tests and a known rollback version.
+explicit upgrade tests. Gitleaks 8.30.1 is the repository rollback candidate.
+Switching the hook and CI back to it has not been tested.
 
 ## Confirmation
 
-Run both scanners on the same synthetic positive and negative corpus. Test
-staged diffs and history separately from whole-text redaction. Require all
-mandatory markers removed, benign control text preserved and zero outbound
-requests. Compare false positives, startup cost and tail latency before choosing.
+Betterleaks 2.0.0-rc.23 and Gitleaks 8.30.1 both caught staged synthetic
+GitHub and GitLab markers, ignored unstaged changes and found a marker deleted
+in a later commit. The [hook and history test](../../tests/repository-hygiene.test.ts)
+must reject staged markers, allow unstaged ones and report deleted markers
+without printing their values. Coverage depends on scanner defaults, including
+file exclusions. History checks cover text patches, not every binary blob.
+
+For runtime use, require all mandatory markers removed, benign control text
+preserved and zero outbound requests. Compare false positives, startup cost
+and tail latency before choosing.

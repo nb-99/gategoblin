@@ -20,10 +20,18 @@
         in
         {
           default = pkgs.mkShellNoCC {
+            # Git hooks check LEFTHOOK_BIN before the launcher in lefthook.yml.
+            # Run the pinned binary directly to avoid entering this shell twice.
+            LEFTHOOK_BIN = "${pkgs.lefthook}/bin/lefthook";
             packages = with pkgs; [
+              (pkgs.callPackage ./nix/betterleaks.nix { })
               actionlint
+              bun
               just
+              lefthook
               nixfmt
+              nodejs
+              pnpm
               rumdl
             ];
           };

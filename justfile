@@ -1,9 +1,54 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+scan_flags := "--no-banner --redact --no-allow-signatures --validate=false --analyze=false"
+
 # Show the available tasks.
 default:
     @just --list
 
+# Install locked dependencies and Git hooks for this checkout.
+setup: install
+    lefthook install
+
+# Install locked dependencies without running package lifecycle scripts.
+install:
+    pnpm install --frozen-lockfile --ignore-scripts
+
+# Check additions from the Git index, including partially staged files.
+scan-staged:
+    git diff --cached --text --no-ext-diff --no-textconv --no-color --no-renames --src-prefix=a/ --dst-prefix=b/ | betterleaks stdin --git-diff {{scan_flags}}
+
+# Scan patches and commit messages reachable from HEAD, including merges.
+scan:
+    betterleaks git . --revision=HEAD --include=merges,commit-messages {{scan_flags}}
+
 # Run the same checks as GitHub Actions.
-check: docs workflows nix
+check: docs workflows nix scan typecheck lint fmt-check architecture test
+
+# Typecheck application and test code together.
+typecheck:
+    node_modules/.bin/tsc --noEmit
+
+# Find type-aware correctness problems.
+lint:
+    node_modules/.bin/eslint . --max-warnings 0
+
+# Check formatting without editing files.
+fmt-check:
+    node_modules/.bin/prettier --check '*.mjs' '*.json' '{src,tests}/**/*.ts'
+
+# Apply source and Nix formatting.
+fmt:
+    node_modules/.bin/prettier --write '*.mjs' '*.json' '{src,tests}/**/*.ts'
+    nixfmt flake.nix nix/*.nix
+
+# Check the resolved TypeScript dependency graph.
+architecture:
+    node_modules/.bin/depcruise --config .dependency-cruiser.mjs .
+
+# Run local tests with Bun.
+test:
+    bun test tests
 
 # Check the shipped documentation, including both project skills.
 docs:
@@ -12,8 +57,9 @@ docs:
 # Check event filters, action inputs and workflow expressions.
 workflows:
     actionlint
+    lefthook validate
 
 # Verify formatting of the development shell.
 nix:
-    nixfmt --check flake.nix
+    nixfmt --check flake.nix nix/*.nix
     nix flake check --no-build --all-systems
