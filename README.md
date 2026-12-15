@@ -19,6 +19,7 @@ Process isolation and credential access belong to the deployment. See the
 
 ## Development
 
-With Nix flakes enabled, run `nix develop -c just check` from the repository
-root. See [Contributing](CONTRIBUTING.md) for the workflow and the
+With Nix flakes enabled, run `nix develop -c just setup check` from the
+repository root to install dependencies and Git hooks and run the checks.
+See [Contributing](CONTRIBUTING.md) for the workflow and the
 [decision index](docs/adr/README.md) for open design questions.
