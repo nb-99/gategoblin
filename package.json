@@ -1,0 +1,8 @@
+{
+  "name": "gategoblin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Secret protection and optional permission review for OpenCode.",
+  "license": "MIT"
+}

@@ -1,0 +1,30 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Prepare a release PR or publish the merged release on GitHub
+        type: choice
+        required: true
+        options: [prepare, publish]
+
+permissions: {}
+
+concurrency: release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+        with:
+          target-branch: main
+          skip-github-release: ${{ inputs.operation != 'publish' }}
+          skip-github-pull-request: ${{ inputs.operation != 'prepare' }}
