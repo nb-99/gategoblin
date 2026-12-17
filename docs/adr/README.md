@@ -19,4 +19,6 @@ and [template](../../.agents/skills/gategoblin-madr/template.md).
 | [0010](0010-opencode-tests.md) | accepted   | What proves OpenCode compatibility?            |
 | [0011](0011-screening.md)      | accepted   | When do we screen assistant-generated content? |
 | [0012](0012-disclosure.md)     | accepted   | How do we trust fixtures per repository?       |
-| [0013](0013-betterleaks.md)    | accepted   | Which runtime scanner should we use and how?   |
+| [0013](0013-betterleaks.md)    | superseded | Which runtime scanner should we use and how?   |
+| [0014](0014-lazy-re2.md)       | accepted   | Which engine should the persistent helper use? |
+| [0015](0015-scan-timing.md)    | accepted   | How do we measure delays behind other scans?   |
