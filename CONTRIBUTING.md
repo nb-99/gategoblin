@@ -106,6 +106,12 @@ measure fixed costs with the scan flags. `extra_ms` is the median difference
 from the same round's one-byte scan. It includes data transfer and can be
 negative under noise.
 
+On macOS, Bun reports peak RSS for each timed child. On Linux the child can
+inherit Bun's memory footprint before the scanner starts. A separate pass
+runs each workload 50 more times under GNU time, checks the results again
+and uses the highest scanner RSS. These runs do not contribute to latency
+or throughput.
+
 Run `bun test tests/permissions` to score the [permission cases](tests/permissions/cases.ts)
 for [#4](https://github.com/nb-99/gategoblin/issues/4). The synthetic static
 policy asks for every shell command except one explicit denial. Of six cases

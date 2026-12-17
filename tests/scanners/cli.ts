@@ -6,7 +6,7 @@ export type Scanner = (typeof scanners)[number];
 export const versions = { betterleaks: "2.0.0-rc.23", gitleaks: "8.30.1" };
 const findings = 23;
 
-function executable(name: string) {
+export function executable(name: string) {
   const path = process.env[name];
   if (!path || !isAbsolute(path))
     throw new Error("Run the scanner comparison in nix develop");
