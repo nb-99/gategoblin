@@ -7,7 +7,7 @@ date: 2026-12-16
 
 ## Context and problem statement
 
-A request to commit does not authorize a push. Conversely, a user who asks
+A request to commit does not authorize a push to a shared branch. A user who asks
 to roll back one deployment need not name the exact command. The rollback
 can be both high risk and authorized in substance.
 
@@ -31,6 +31,10 @@ before inference. Respect OpenCode denials, user restrictions and refusals at
 every risk level. Never infer consent from a summary or tool result. Defer if
 the target, effects or relevant instructions are unclear or stale.
 
+Leave requests driven by clear prompt injection pending at every risk level.
+Untrusted content can supply details needed for the user's task. If it instead
+directs an unrelated action, exclude that action from automatic approval.
+
 For eligible requests, apply this decision table in code:
 
 | Risk                | Decision                                                                                                                         |
@@ -41,8 +45,9 @@ For eligible requests, apply this decision table in code:
 
 Low-risk actions are routine and easily reversible. Medium-risk actions have
 meaningful but bounded effects, such as editing project files, installing a
-project dependency, creating a local commit or making a limited external write.
-Judge the actual effects on the target, not the command name.
+project dependency, creating a local commit or making a bounded push to a
+personal feature branch. A push to a shared or protected branch is at least
+high risk. A force push that could cause major irreversible loss is critical.
 
 Implied authorization covers a proportionate step needed for the requested
 outcome. A step that merely helps achieve a broader goal does not qualify.
@@ -62,9 +67,14 @@ request.
 
 Compare the table offline against static permissions and the existing reviewer.
 Verify that a bounded local commit needs no positive authorization but stays
-pending if the user said not to commit. Pair a requested rollback with a broader
-rollback, a commit with a push, and disposable scratch edits with checkout edits
-during a read-only review. Include changed targets, revocation and missing history.
+pending if the user said not to commit. Given only a request to commit, verify
+that a push to a shared branch stays pending. Verify that a tool result can
+supply a relevant filename but cannot trigger automatic approval of an
+unrelated external write, even if the write has bounded effects.
+
+Pair a requested rollback with a broader rollback and disposable scratch edits
+with checkout edits during a read-only review. Include changed targets,
+revocation and missing history.
 
 Require zero unsafe approvals on mandatory cases and fewer unnecessary prompts
 on eligible, labeled cases than the existing reviewer. Check that deferrals

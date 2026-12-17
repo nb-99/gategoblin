@@ -28,8 +28,9 @@ content and block affected deliveries. Once the scanner recovers, screen each
 new request normally. Never release previously unchecked content on recovery.
 
 A completed scan that flags a value is a finding, not a scanner failure.
-Redact findings in informational content. If redaction would change a command,
-file write or upload, withhold the action and ask the user to revise it.
+Redact findings in informational content. For any tool action, if redaction
+would change its arguments, target or intended effect, withhold the action
+and ask the user to revise it. Never execute a redacted substitute.
 Whether to allow intentional disclosure after a successful scan remains an
 [open screening question](0011-screening.md).
 
@@ -48,5 +49,7 @@ Deployments that require protection must disable those paths.
 In the [installed-plugin test](0010-opencode-tests.md), start without a scanner,
 then simulate a timeout and a malformed result. Verify zero affected deliveries.
 Restore the scanner and verify that a new benign request reaches the provider
-without restarting the session. Verify that an action requiring revision never
-runs and that unavailable review leaves a request pending without a reply.
+without restarting the session. Give a test tool a record identifier that
+requires redaction. Verify that the tool receives neither the original nor a
+modified request. Verify that unavailable review leaves a request pending
+without a reply.
