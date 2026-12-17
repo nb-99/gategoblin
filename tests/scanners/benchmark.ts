@@ -1,10 +1,11 @@
-import { mkdtempDisposableSync } from "node:fs";
+import { mkdtempDisposableSync, readFileSync, unlinkSync } from "node:fs";
 import { cpus, release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { syntheticMarkers } from "../screening-corpus.ts";
 import {
   checkVersion,
   detector,
+  executable,
   invoke,
   redactedText,
   redactor,
@@ -135,6 +136,45 @@ function series(
   }));
 }
 
+// On Linux, Bun's resident pages before exec can set a floor on child peak RSS.
+// Measure a fresh scanner under a small parent, outside the latency pass.
+async function measureLinuxMemory(
+  cwd: string,
+  runs: ReturnType<typeof series>,
+) {
+  const rss = join(cwd, "peak-kib");
+  const options = { cwd, env: { HOME: cwd, TMPDIR: cwd } };
+  const prefix = [
+    // Kill the whole measurement group before invoke's own deadline.
+    executable("TEST_TIMEOUT"),
+    "-s",
+    "KILL",
+    "5s",
+    executable("TEST_TIME"),
+    "-q",
+    "-f",
+    "%M",
+    "-o",
+    rss,
+  ];
+  for (const run of runs) {
+    for (const sample of run.samples) {
+      const result = await invoke(
+        options,
+        [...prefix, ...run.command],
+        run.workload.input,
+        10000,
+      );
+      verify(run.scanner, run.operation, run.workload, result);
+      const kib = Number(readFileSync(rss, "utf8"));
+      unlinkSync(rss);
+      if (!Number.isSafeInteger(kib) || kib <= 0)
+        throw new Error("Invalid GNU time peak RSS");
+      sample.peakBytes = kib * 1024;
+    }
+  }
+}
+
 async function benchmark() {
   using root = mkdtempDisposableSync(join(tmpdir(), "scanner-costs-"));
   const cwd = root.path;
@@ -172,6 +212,9 @@ async function benchmark() {
     runs.reverse();
   }
 
+  const linux = process.platform === "linux";
+  if (linux) await measureLinuxMemory(cwd, runs);
+
   console.log(
     JSON.stringify({
       platform: process.platform,
@@ -182,6 +225,7 @@ async function benchmark() {
       versions,
       warmups,
       repetitions,
+      peakRSS: linux ? "GNU time, separate pass" : "Bun child.resourceUsage",
       limits,
     }),
   );

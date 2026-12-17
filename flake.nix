@@ -28,6 +28,8 @@
             TEST_BETTERLEAKS = "${betterleaks}/bin/betterleaks";
             TEST_GITLEAKS = "${pkgs.gitleaks}/bin/gitleaks";
             TEST_STRACE = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.strace}/bin/strace";
+            TEST_TIME = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.time}/bin/time";
+            TEST_TIMEOUT = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.coreutils}/bin/timeout";
             packages = with pkgs; [
               betterleaks
               actionlint
