@@ -1,9 +1,12 @@
 ---
-status: accepted
+status: superseded
 date: 2026-12-17
 ---
 
 # Reuse one Betterleaks helper per active plugin instance
+
+Superseded by [MADR 0014](0014-lazy-re2.md). It changes the regex engine
+and carries forward the helper lifecycle, failure policy and targets.
 
 ## Context and problem statement
 
