@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import { createHash } from "node:crypto";
 import * as fc from "fast-check";
 
-test("Betterleaks redacts synthetic counterexamples and preserves replay details", () => {
+test("Betterleaks redacts synthetic counterexamples and preserves replay details", async () => {
   const report = fc.record({
     seed: fc.integer(),
     path: fc.array(fc.nat(100), { minLength: 1, maxLength: 12 }),
@@ -10,7 +10,7 @@ test("Betterleaks redacts synthetic counterexamples and preserves replay details
     copies: fc.integer({ min: 1, max: 4 }),
   });
 
-  fc.assert(
+  await fc.assert(
     fc.property(report, ({ seed, path, newline, copies }) => {
       // Keep the marker out of fast-check's own failure report.
       const digest = createHash("sha256")

@@ -1,0 +1,3 @@
+# Allow the v5 migration before the 24-hour window ends on 2026-12-18.
+minimumReleaseAgeExclude:
+  - fast-check@5.0.1
