@@ -37,7 +37,8 @@ estimates to guide the evaluation, not benchmark results.
 
 Use pinned Betterleaks V2 for staged additions and Git history. For runtime
 screening, evaluate Betterleaks V2 first, with Gitleaks as the comparison
-baseline. The runtime scanner selection remains open.
+baseline. [MADR 0013](0013-betterleaks.md) records the subsequent runtime
+selection.
 
 Start with a CLI subprocess per scan. It lets us measure the cost of screening
 without first building a service or maintaining native bindings. Prefer

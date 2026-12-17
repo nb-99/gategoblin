@@ -19,3 +19,4 @@ and [template](../../.agents/skills/gategoblin-madr/template.md).
 | [0010](0010-opencode-tests.md) | accepted   | What proves OpenCode compatibility?            |
 | [0011](0011-screening.md)      | accepted   | When do we screen assistant-generated content? |
 | [0012](0012-disclosure.md)     | accepted   | How do we trust fixtures per repository?       |
+| [0013](0013-betterleaks.md)    | accepted   | Which runtime scanner should we use and how?   |
