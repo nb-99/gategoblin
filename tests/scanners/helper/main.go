@@ -27,10 +27,14 @@ func main() {
 }
 
 func run(args []string, r io.Reader, w io.Writer) error {
-	if len(args) != 1 {
+	opts := []redact.Option{redact.WithWorkers(2)}
+	switch {
+	case len(args) == 1:
+	case len(args) == 2 && args[1] == "precompile":
+		opts = append(opts, redact.WithPrecompile())
+	default:
 		return errInvalidArgs
 	}
-	opts := []redact.Option{redact.WithWorkers(2)}
 	switch args[0] {
 	case "re2":
 		opts = append(opts, redact.WithRegexEngine(re2.RE2{}))

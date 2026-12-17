@@ -23,6 +23,7 @@ import {
   type Environment,
 } from "./cli.ts";
 import { coverage, withObservers } from "./compare.ts";
+import { patterns } from "./patterns.ts";
 import { startWorker } from "./worker.ts";
 
 async function expectFailure(
@@ -71,8 +72,7 @@ function checkDelivery(sample: (typeof screeningCases)[number], text: string) {
   if (!correct) throw new Error(`Unexpected delivery: ${sample.id}`);
 }
 
-async function checkHelper(options: Environment, engine: Engine) {
-  const command = [executable("TEST_HELPER"), engine];
+async function checkHelper(options: Environment, command: string[]) {
   // A truncated header must terminate the worker. Only a fresh process receives new requests.
   await expectFailure(options, command, "bad");
   await traceNetwork(options, command, async (cmd) => {
@@ -83,6 +83,11 @@ async function checkHelper(options: Environment, engine: Engine) {
         ...screeningCases.toReversed(),
       ]) {
         checkDelivery(sample, await worker.redact(sample.chunks.join("")));
+      }
+      for (const [rule, marker] of patterns) {
+        const input = `token = ${marker}\n`;
+        if ((await worker.redact(input)) !== "token = [REDACTED]\n")
+          throw new Error(`Incorrect helper redaction: ${rule}`);
       }
       for (const input of [
         "",
@@ -151,7 +156,7 @@ regex = '''fixture_string_that_does_not_match'''
     throw new Error("Incomplete integration checks");
   }
   console.log(
-    `Stable ${versions.betterleaks}: both engines passed ${screeningCases.length} cases, 10 detections each, helper replay and recovery, 0 proxy connections; network calls ${process.platform === "linux" ? "0 observed" : "unverified"}`,
+    `Stable ${versions.betterleaks}: both engines passed ${screeningCases.length} cases, 10 detections each. Lazy and precompiled helpers passed replay, fresh startup and ${patterns.length} additional patterns. 0 proxy connections; network calls ${process.platform === "linux" ? "0 observed" : "unverified"}`,
   );
 }
 
@@ -169,7 +174,9 @@ if (import.meta.main) {
         if ((await checkCli(options, engine)) !== 10)
           throw new Error("Unexpected corpus size");
         stage = `helper ${engine}`;
-        await checkHelper(options, engine);
+        const helper = [executable("TEST_HELPER"), engine];
+        await checkHelper(options, helper);
+        await checkHelper(options, [...helper, "precompile"]);
       }
       stage = "observers";
     });

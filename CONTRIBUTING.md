@@ -134,6 +134,26 @@ The last two columns compare each helper p95 with the matching CLI p95
 in milliseconds saved and speedup. Warm rows share the session's peak RSS.
 On Linux the memory pass replays the full session in a fresh helper.
 
+Run `nix develop .#evaluation -c just bench-engines` for [#36](https://github.com/nb-99/gategoblin/issues/36).
+On Linux x86-64, run **Checks** with `engines` enabled. The comparison runs
+stdlib and RE2 with lazy compilation and with upstream `WithPrecompile()`.
+It checks the corpus and [eight additional patterns](tests/scanners/patterns.ts)
+before timing. Each variant must produce the exact expected text on every scan.
+
+- `ready` measures launch through a marked and a clean 1 KiB probe.
+- `first-use` measures the next 1 KiB configuration sample on each fresh
+  helper. It introduces keywords absent from the readiness probes. Apply the
+  routine latency target here, and score sustained throughput only for `warm`.
+- `warm` reuses one helper per variant. Each round covers clean and marked
+  prose, source, dependency metadata, JSON logs and configuration. These
+  synthetic inputs repeat snippets at fixed sizes to compare keyword density.
+  They do not estimate the frequency of these workloads in a live session.
+
+Rotate the starting variant each round. Run three warmups and 50 measured
+rounds serially. Report the maximum process RSS across the fresh helpers
+through first use and a separate session peak across all warm workloads.
+Linux measures RSS in a separate replay with GNU time.
+
 Run `bun test tests/permissions` to score the [permission cases](tests/permissions/cases.ts)
 for [#4](https://github.com/nb-99/gategoblin/issues/4). The synthetic static
 policy asks for every shell command except one explicit denial. Of six cases

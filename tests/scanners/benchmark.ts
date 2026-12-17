@@ -42,7 +42,7 @@ export function summarize(
     phase = "cli",
   }: {
     baseline?: Sample[] | undefined;
-    phase?: "cli" | "first" | "warm";
+    phase?: "cli" | "first" | "first-use" | "warm";
   } = {},
 ) {
   const times = samples.map((s) => s.ms);
@@ -60,9 +60,9 @@ export function summarize(
       : helperP95Ms[phase === "first" ? "first" : size];
   const misses = [];
   if (p95 > target) misses.push("p95");
-  // Startup happens once per helper, so sustained throughput applies only to scans.
+  // Startup and first use are isolated probes, not sustained scans.
   if (
-    phase !== "first" &&
+    (phase === "cli" || phase === "warm") &&
     (long
       ? mibPerSecond < limits.long.mibPerSecond
       : rate < limits.routine.scansPerSecond)

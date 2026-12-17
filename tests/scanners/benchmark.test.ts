@@ -35,6 +35,9 @@ test("score helper startup separately from warm scans and CLI baselines", () => 
   expect(summarize([sample(500)], 1024, first).budget).toBe("pass");
   expect(summarize([sample(501)], 1024, first).budget).toBe("p95");
   expect(summarize([sample(80, 129 * MiB)], 1024, first).budget).toBe("memory");
+  expect(summarize([sample(80)], 1024, { phase: "first-use" }).budget).toBe(
+    "p95",
+  );
   for (const bytes of [1024, 65536, MiB]) {
     const target = bytes === MiB ? 25 : 5;
     expect(summarize([sample(target)], bytes, warm).budget).toBe("pass");
