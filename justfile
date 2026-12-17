@@ -54,6 +54,10 @@ test:
 bench-scanners:
     bun --no-install tests/scanners/benchmark.ts
 
+# Compare stable CLI engines with the persistent helper in the evaluation shell.
+bench-integrations:
+    bun --no-install tests/scanners/integrations.ts
+
 # Check the shipped documentation, including both project skills.
 docs:
     rumdl check README.md CONTRIBUTING.md docs/adr .agents/skills

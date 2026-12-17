@@ -15,6 +15,7 @@ import {
   report,
   scanners,
   versionCommand,
+  type Environment,
 } from "./cli.ts";
 
 const [github, gitlab, key] = syntheticMarkers;
@@ -79,7 +80,9 @@ function delivery(
     : "mismatch";
 }
 
-export async function compare() {
+export async function withObservers<T>(
+  run: (options: Environment) => Promise<T>,
+) {
   using root = mkdtempDisposableSync(join(tmpdir(), "scanner-comparison-"));
   let connections = 0;
   const trap = Bun.listen({
@@ -122,6 +125,16 @@ export async function compare() {
       if (connections === before) throw new Error("Inactive proxy observer");
     }
     connections = 0;
+    const results = await run(options);
+    if (connections) throw new Error("Scanner contacted proxy");
+    return results;
+  } finally {
+    trap.stop(true);
+  }
+}
+
+export async function compare() {
+  return withObservers(async (options) => {
     const results = [];
     for (const scanner of scanners) {
       checkVersion(
@@ -151,11 +164,8 @@ export async function compare() {
         });
       }
     }
-    if (connections) throw new Error("Scanner contacted proxy");
     return results;
-  } finally {
-    trap.stop(true);
-  }
+  });
 }
 
 if (import.meta.main) console.log(JSON.stringify(await compare()));
