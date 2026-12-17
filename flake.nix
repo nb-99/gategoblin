@@ -18,7 +18,6 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           betterleaks = pkgs.callPackage ./nix/betterleaks.nix { };
-          stable = pkgs.callPackage ./nix/betterleaks.nix { stable = true; };
           helper = pkgs.callPackage ./nix/scanner-helper.nix { };
           tools = {
             # Git hooks check LEFTHOOK_BIN before the launcher in lefthook.yml.
@@ -48,7 +47,6 @@
           evaluation = pkgs.mkShellNoCC (
             tools
             // {
-              TEST_STABLE = "${stable}/bin/betterleaks";
               TEST_HELPER = "${helper}/bin/scanner-helper";
             }
           );

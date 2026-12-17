@@ -2,6 +2,7 @@ import { mkdtempDisposableSync } from "node:fs";
 import { cpus, release, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  helperP95Ms,
   limits,
   linuxPeak,
   measureCli,
@@ -18,7 +19,8 @@ import {
   engines,
   executable,
   redactor,
-  stableVersion,
+  versionCommand,
+  versions,
   type Engine,
   type Environment,
 } from "./cli.ts";
@@ -47,9 +49,8 @@ async function evaluate(options: Environment, engine: Engine) {
       operation,
       command,
       operation === "version" ? [empty] : workloads,
-      stableVersion,
     );
-  const version = cli("version", [executable("TEST_STABLE"), "--version"]);
+  const version = cli("version", versionCommand("betterleaks"));
   const detect = cli("detect", detector("betterleaks", engine));
   const redact = cli("redact", redactor(engine));
   const command = [executable("TEST_HELPER"), engine];
@@ -123,13 +124,14 @@ async function evaluate(options: Environment, engine: Engine) {
   const samples = (times: number[]) => times.map((ms) => ({ ms, peakBytes }));
   const rows: string[] = [];
   function row(
-    name: string,
+    name: "version" | "detect" | "redact" | "cli" | "first" | "warm",
     w: Workload,
     values: Sample[],
     reference?: Sample[],
   ) {
     const bytes = Buffer.byteLength(w.input);
-    const s = summarize(values, bytes);
+    const phase = name === "first" || name === "warm" ? name : "cli";
+    const s = summarize(values, bytes, { phase });
     const fields = [
       engine,
       name,
@@ -168,7 +170,7 @@ console.log(
     release: release(),
     cpu: cpus()[0]?.model,
     bun: Bun.version,
-    betterleaks: stableVersion,
+    betterleaks: versions.betterleaks,
     peakRSS:
       process.platform === "linux"
         ? "GNU time, separate pass"
@@ -177,6 +179,7 @@ console.log(
     warmups,
     repetitions,
     limits,
+    helperP95Ms,
   }),
 );
 console.log(

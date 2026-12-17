@@ -40,7 +40,7 @@ Before a commit, Lefthook runs `just scan-staged` on additions in the Git
 index. Before a push, it runs `just typecheck lint architecture test`. Keep Nix
 on Git's `PATH` so hooks can enter the pinned shell. `just scan` checks text
 patches and commit messages reachable from `HEAD`, including merges. A later
-deletion does not clear an earlier finding. Both scans use Betterleaks V2
+deletion does not clear an earlier finding. Both scans use Betterleaks 2.0.3
 with redacted reports and provider validation and analysis disabled.
 
 Run `bun test tests/screening-corpus.test.ts` in the development shell to
@@ -56,12 +56,12 @@ fragments before scanning. On macOS ARM64, both pinned CLIs found all ten
 marker occurrences with no false positives. The harness scores each occurrence
 by rule and line range and checks the reported columns separately.
 
-| Outcome                                 | Betterleaks 2.0.0-rc.23 | Gitleaks 8.30.1 |
-| --------------------------------------- | ----------------------: | --------------: |
-| Benign inputs preserved exactly         |                     4/4 |             4/4 |
-| Exact redacted text                     |                     6/6 |     Unsupported |
-| Flagged actions withheld by the harness |                     2/2 |             2/2 |
-| Findings with shifted columns           |                    0/10 |            3/10 |
+| Outcome                                 | Betterleaks 2.0.3 | Gitleaks 8.30.1 |
+| --------------------------------------- | ----------------: | --------------: |
+| Benign inputs preserved exactly         |               4/4 |             4/4 |
+| Exact redacted text                     |               6/6 |     Unsupported |
+| Flagged actions withheld by the harness |               2/2 |             2/2 |
+| Findings with shifted columns           |              0/10 |            3/10 |
 
 Betterleaks `redact --whole` returns replacement text. Gitleaks `--redact`
 masks its findings report. The harness never reconstructs text from offsets.
@@ -120,11 +120,16 @@ The release CLI uses Go 1.27.5. The helper uses Nix's Go 1.27.4. Both disable
 cgo and strip debug symbols. Compare the first and warm marked 1 KiB rows
 to isolate reuse within the same binary.
 Both integrations run the corpus with RE2 and Go's standard regex engine,
-two workers each. The repository checks still use 2.0.0-rc.23.
+two workers each.
 
 `first` times a new helper through its first 1 KiB response with a marker.
 `warm` reuses one helper per engine for all workloads. Both include framing
-and pipe transfers. The harness alternates `cli` and `warm` order each round.
+and pipe transfers. The startup target is 500 ms p95 with no throughput
+minimum. Warm scans target 5 ms p95 for 1 and 64 KiB and 25 ms for 1 MiB.
+The throughput and memory limits above still apply to warm scans. Startup
+also has the 128 MiB memory limit. These targets are not runtime timeouts.
+
+The harness alternates `cli` and `warm` order each round.
 The last two columns compare each helper p95 with the matching CLI p95
 in milliseconds saved and speedup. Warm rows share the session's peak RSS.
 On Linux the memory pass replays the full session in a fresh helper.

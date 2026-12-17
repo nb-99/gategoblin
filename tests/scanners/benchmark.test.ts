@@ -8,9 +8,9 @@ const sample = (ms: number, peakBytes = 128 * MiB) => ({ ms, peakBytes });
 test("one slow scan can miss throughput without moving nearest-rank p95", () => {
   const samples = Array.from({ length: 20 }, () => sample(50));
   const tiny = Array.from({ length: 20 }, () => sample(40));
-  expect(summarize(samples, 1024, tiny).budget).toBe("pass");
+  expect(summarize(samples, 1024, { baseline: tiny }).budget).toBe("pass");
   samples[0] = sample(1050);
-  expect(summarize(samples, 65536, tiny)).toMatchObject({
+  expect(summarize(samples, 65536, { baseline: tiny })).toMatchObject({
     median: 50,
     p95: 50,
     extra: 10,
@@ -18,17 +18,29 @@ test("one slow scan can miss throughput without moving nearest-rank p95", () => 
     budget: "throughput",
   });
   samples[1] = sample(51, 128 * MiB + 1);
-  expect(summarize(samples, 65536, tiny).budget).toBe("p95+throughput+memory");
+  expect(summarize(samples, 65536).budget).toBe("p95+throughput+memory");
 });
 
 test("a full MiB at the long-context limit meets both targets", () => {
-  expect(summarize([sample(250)], MiB, [sample(20)])).toMatchObject({
+  expect(summarize([sample(250)], MiB)).toMatchObject({
     mibPerSecond: 4,
     budget: "pass",
   });
-  expect(summarize([sample(250.001)], MiB, [sample(20)]).budget).toBe(
-    "p95+throughput",
-  );
+  expect(summarize([sample(250.001)], MiB).budget).toBe("p95+throughput");
+});
+
+test("score helper startup separately from warm scans and CLI baselines", () => {
+  const first = { phase: "first" } as const;
+  const warm = { phase: "warm" } as const;
+  expect(summarize([sample(500)], 1024, first).budget).toBe("pass");
+  expect(summarize([sample(501)], 1024, first).budget).toBe("p95");
+  expect(summarize([sample(80, 129 * MiB)], 1024, first).budget).toBe("memory");
+  for (const bytes of [1024, 65536, MiB]) {
+    const target = bytes === MiB ? 25 : 5;
+    expect(summarize([sample(target)], bytes, warm).budget).toBe("pass");
+    expect(summarize([sample(target + 1)], bytes, warm).budget).toBe("p95");
+    expect(summarize([sample(target + 1)], bytes).budget).toBe("pass");
+  }
 });
 
 test("reject scans that skip the final marker or truncate the benign prefix", () => {

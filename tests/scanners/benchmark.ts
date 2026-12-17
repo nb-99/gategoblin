@@ -24,6 +24,7 @@ export const limits = {
   long: { p95Ms: 250, mibPerSecond: 4 },
   peakMiB: 128,
 };
+export const helperP95Ms = { first: 500, routine: 5, long: 25 };
 
 export type Sample = { ms: number; peakBytes: number };
 
@@ -36,7 +37,13 @@ function median(values: number[]) {
 export function summarize(
   samples: Sample[],
   bytes: number,
-  baseline?: Sample[],
+  {
+    baseline,
+    phase = "cli",
+  }: {
+    baseline?: Sample[] | undefined;
+    phase?: "cli" | "first" | "warm";
+  } = {},
 ) {
   const times = samples.map((s) => s.ms);
   const p95 = times.toSorted((a, b) => a - b)[
@@ -46,13 +53,19 @@ export function summarize(
   const peak = Math.max(...samples.map((s) => s.peakBytes)) / MiB;
   const mibPerSecond = (rate * bytes) / MiB;
   const long = bytes === MiB;
-  const target = long ? limits.long : limits.routine;
+  const size = long ? "long" : "routine";
+  const target =
+    phase === "cli"
+      ? limits[size].p95Ms
+      : helperP95Ms[phase === "first" ? "first" : size];
   const misses = [];
-  if (p95 > target.p95Ms) misses.push("p95");
+  if (p95 > target) misses.push("p95");
+  // Startup happens once per helper, so sustained throughput applies only to scans.
   if (
-    long
+    phase !== "first" &&
+    (long
       ? mibPerSecond < limits.long.mibPerSecond
-      : rate < limits.routine.scansPerSecond
+      : rate < limits.routine.scansPerSecond)
   )
     misses.push("throughput");
   if (peak > limits.peakMiB) misses.push("memory");
@@ -103,9 +116,8 @@ export function verify(
   operation: Operation,
   { expected, markerLine }: Workload,
   result: { code: number; output: string },
-  version = versions[scanner],
 ) {
-  if (operation === "version") return checkVersion(scanner, result, version);
+  if (operation === "version") return checkVersion(scanner, result);
   if (operation === "redact") {
     if (redactedText(result) !== expected)
       throw new Error("Incorrect benchmark redaction");
@@ -127,13 +139,11 @@ export function series(
   operation: Operation,
   command: string[],
   workloads: Workload[],
-  version = versions[scanner],
 ) {
   return workloads.map((workload) => ({
     scanner,
     operation,
     command,
-    version,
     workload,
     samples: [] as Sample[],
   }));
@@ -182,7 +192,7 @@ export async function measureLinuxMemory(
           run.workload.input,
           10000,
         );
-        verify(run.scanner, run.operation, run.workload, result, run.version);
+        verify(run.scanner, run.operation, run.workload, result);
       });
     }
   }
@@ -209,7 +219,7 @@ export async function measureCli(
   const start = performance.now();
   const result = await invoke(options, run.command, run.workload.input);
   const ms = performance.now() - start;
-  verify(run.scanner, run.operation, run.workload, result, run.version);
+  verify(run.scanner, run.operation, run.workload, result);
   const { peakBytes } = result;
   if (!peakBytes || !Number.isFinite(peakBytes) || peakBytes < 0)
     throw new Error("Missing child peak RSS");
@@ -262,11 +272,9 @@ async function benchmark() {
     const tiny = group.find((r) => r.workload.input.length === 1);
     for (const { scanner, operation, workload, samples } of group) {
       const bytes = Buffer.byteLength(workload.input);
-      const stats = summarize(
-        samples,
-        bytes,
-        bytes > 1 ? tiny?.samples : undefined,
-      );
+      const stats = summarize(samples, bytes, {
+        baseline: bytes > 1 ? tiny?.samples : undefined,
+      });
       console.log(
         scanner,
         operation,

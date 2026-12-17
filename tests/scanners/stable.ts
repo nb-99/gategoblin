@@ -16,8 +16,9 @@ import {
   redactedText,
   redactor,
   report,
-  stableVersion,
   traceNetwork,
+  versionCommand,
+  versions,
   type Engine,
   type Environment,
 } from "./cli.ts";
@@ -114,7 +115,7 @@ regex = '''fixture_string_that_does_not_match'''
     HOME: cwd,
     TMPDIR: cwd,
     BETTERLEAKS_CONFIG: config,
-    TEST_STABLE: executable("TEST_STABLE"),
+    TEST_BETTERLEAKS: executable("TEST_BETTERLEAKS"),
     TEST_HELPER: executable("TEST_HELPER"),
     TEST_STRACE: process.env.TEST_STRACE ?? "",
   };
@@ -150,7 +151,7 @@ regex = '''fixture_string_that_does_not_match'''
     throw new Error("Incomplete integration checks");
   }
   console.log(
-    `Stable ${stableVersion}: both engines passed ${screeningCases.length} cases, 10 detections each, helper replay and recovery, 0 proxy connections; network calls ${process.platform === "linux" ? "0 observed" : "unverified"}`,
+    `Stable ${versions.betterleaks}: both engines passed ${screeningCases.length} cases, 10 detections each, helper replay and recovery, 0 proxy connections; network calls ${process.platform === "linux" ? "0 observed" : "unverified"}`,
   );
 }
 
@@ -161,8 +162,7 @@ if (import.meta.main) {
       stage = "version";
       checkVersion(
         "betterleaks",
-        await observe(options, [executable("TEST_STABLE"), "--version"], ""),
-        stableVersion,
+        await observe(options, versionCommand("betterleaks"), ""),
       );
       for (const engine of engines) {
         stage = `cli ${engine}`;
