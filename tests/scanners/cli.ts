@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 
 export const scanners = ["betterleaks", "gitleaks"] as const;
 export type Scanner = (typeof scanners)[number];
+export const versions = { betterleaks: "2.0.0-rc.23", gitleaks: "8.30.1" };
 const findings = 23;
 
 function executable(name: string) {
@@ -72,7 +73,7 @@ export async function invoke(
     ]);
     if (expired) throw new Error("Scanner timeout");
     if (code !== 0 && code !== findings) throw new Error("Scanner failed");
-    return { code, output };
+    return { code, output, peakBytes: child.resourceUsage()?.maxRSS };
   } finally {
     clearTimeout(timer);
   }
@@ -118,14 +119,17 @@ export async function observe(
   return result;
 }
 
-export async function checkVersion(options: Environment, scanner: Scanner) {
+export function versionCommand(scanner: Scanner) {
+  return [executable(`TEST_${scanner.toUpperCase()}`), "--version"];
+}
+
+type Result = { code: number; output: string };
+
+export function checkVersion(scanner: Scanner, { code, output }: Result) {
   const expected =
-    scanner === "betterleaks" ? "2.0.0-rc.23" : "gitleaks version 8.30.1";
-  const { code, output } = await observe(
-    options,
-    [executable(`TEST_${scanner.toUpperCase()}`), "--version"],
-    "",
-  );
+    scanner === "betterleaks"
+      ? versions.betterleaks
+      : `gitleaks version ${versions.gitleaks}`;
   if (code !== 0 || output.trim() !== expected)
     throw new Error(`Unexpected ${scanner} version`);
 }
@@ -140,10 +144,7 @@ function coordinate(value: unknown) {
   return value;
 }
 
-export function report(
-  scanner: Scanner,
-  { code, output }: Awaited<ReturnType<typeof invoke>>,
-) {
+export function report(scanner: Scanner, { code, output }: Result) {
   let parsed: unknown;
   try {
     parsed = JSON.parse(output);
@@ -171,12 +172,11 @@ export function report(
   });
 }
 
-export async function redact(options: Environment, input: string) {
-  const { code, output } = await observe(
-    options,
-    [executable("TEST_BETTERLEAKS"), "redact", "--whole", "-"],
-    input,
-  );
+export function redactor() {
+  return [executable("TEST_BETTERLEAKS"), "redact", "--whole", "-"];
+}
+
+export function redactedText({ code, output }: Result) {
   if (code !== 0) throw new Error("Redaction failed");
   return output;
 }

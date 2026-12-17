@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      benchmark:
+        description: Measure scanner subprocess costs
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,3 +26,5 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - run: nix develop -c just install check
+      - if: inputs.benchmark
+        run: nix develop -c just bench-scanners

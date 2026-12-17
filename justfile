@@ -50,6 +50,10 @@ architecture:
 test:
     bun test tests
 
+# Measure untraced subprocess costs on synthetic requests.
+bench-scanners:
+    bun --no-install tests/scanners/benchmark.ts
+
 # Check the shipped documentation, including both project skills.
 docs:
     rumdl check README.md CONTRIBUTING.md docs/adr .agents/skills
