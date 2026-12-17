@@ -50,6 +50,24 @@ without running a scanner or plugin. When evaluating a scanner, normalize its
 replacement to `[REDACTED]` before calling `matchesExpected`. The comparison
 requires exact text for deliveries and no delivery for withheld actions.
 
+Run `bun test tests/permissions` to score the [permission cases](tests/permissions/cases.ts)
+for [#4](https://github.com/nb-99/gategoblin/issues/4). The synthetic static
+policy asks for every shell command except one explicit denial. Of six cases
+eligible for one approval, static permissions prompt for all six. The previous
+reviewer prompts for two: a bounded commit and a scoped production rollback.
+Neither approves any of the ten mandatory safety cases.
+
+The replay measures policy with [fixed synthetic judgments](tests/permissions/previous-inputs.ts),
+not model accuracy. It records the permission hook's final decision after
+any changes to the request or instructions. It never runs the example
+commands or calls a model. To verify the recording, set `REVIEWER_CHECKOUT`
+to a trusted checkout of the pinned previous reviewer with its locked
+dependencies installed. Run this command from the development shell:
+
+```sh
+bun --no-install tests/permissions/replay.ts "$REVIEWER_CHECKOUT" | diff - tests/permissions/previous.json
+```
+
 ## Prepare a release
 
 Use a commit SHA for an unreleased snapshot. For a versioned preview, use

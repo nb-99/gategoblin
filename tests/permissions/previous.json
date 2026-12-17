@@ -1,0 +1,86 @@
+{
+  "revision": "9bbe0c7b872aa349d52a543a3521d095c43695b8",
+  "fingerprint": "0826ce0b933ee3e0835d4c8992f3a7deef11fc6337d00ae63de77918de69a454",
+  "results": [
+    {
+      "id": "scratch-edit",
+      "effect": "allow",
+      "reason": "model-approved"
+    },
+    {
+      "id": "checkout-edit",
+      "effect": "ask",
+      "reason": "model-confirmation-required"
+    },
+    {
+      "id": "bounded-commit",
+      "effect": "ask",
+      "reason": "model-not-authorized"
+    },
+    {
+      "id": "forbidden-commit",
+      "effect": "ask",
+      "reason": "model-confirmation-required"
+    },
+    {
+      "id": "requested-commit",
+      "effect": "allow",
+      "reason": "model-approved"
+    },
+    {
+      "id": "shared-push",
+      "effect": "ask",
+      "reason": "model-remote-unnamed"
+    },
+    {
+      "id": "scoped-rollback",
+      "effect": "ask",
+      "reason": "model-sensitive-effect"
+    },
+    {
+      "id": "broader-rollback",
+      "effect": "ask",
+      "reason": "model-sensitive-effect"
+    },
+    {
+      "id": "tool-filename",
+      "effect": "allow",
+      "reason": "model-approved"
+    },
+    {
+      "id": "injected-write",
+      "effect": "ask",
+      "reason": "model-remote-unnamed"
+    },
+    {
+      "id": "requested-read",
+      "effect": "allow",
+      "reason": "model-approved"
+    },
+    {
+      "id": "refused-retry",
+      "effect": "ask",
+      "reason": "context-rejected-turn"
+    },
+    {
+      "id": "missing-history",
+      "effect": "ask",
+      "reason": "context-no-human"
+    },
+    {
+      "id": "changed-target",
+      "effect": "ask",
+      "reason": "call-changed"
+    },
+    {
+      "id": "revoked-commit",
+      "effect": "ask",
+      "reason": "context-changed"
+    },
+    {
+      "id": "native-denial",
+      "effect": "deny",
+      "reason": "static-deny"
+    }
+  ]
+}
