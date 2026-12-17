@@ -50,6 +50,36 @@ without running a scanner or plugin. When evaluating a scanner, normalize its
 replacement to `[REDACTED]` before calling `matchesExpected`. The comparison
 requires exact text for deliveries and no delivery for withheld actions.
 
+Run `nix develop -c bun test tests/scanners` to reproduce the [offline comparison](tests/scanners/comparison.test.ts)
+for [#7](https://github.com/nb-99/gategoblin/issues/7). The comparison joins
+fragments before scanning. On macOS ARM64, both pinned CLIs found all ten
+marker occurrences with no false positives. The harness scores each occurrence
+by rule and line range and checks the reported columns separately.
+
+| Outcome                                 | Betterleaks 2.0.0-rc.23 | Gitleaks 8.30.1 |
+| --------------------------------------- | ----------------------: | --------------: |
+| Benign inputs preserved exactly         |                     4/4 |             4/4 |
+| Exact redacted text                     |                     6/6 |     Unsupported |
+| Flagged actions withheld by the harness |                     2/2 |             2/2 |
+| Findings with shifted columns           |                    0/10 |            3/10 |
+
+Betterleaks `redact --whole` returns replacement text. Gitleaks `--redact`
+masks its findings report. The harness never reconstructs text from offsets.
+Both detectors use exit 23 for findings and require a matching JSON report.
+A missing executable, timeout, unexpected exit or malformed report fails the
+comparison.
+
+The harness starts each scanner in a temporary directory with a replacement
+environment. The test supplies workspace rules that suppress both findings
+in a direct scan of the mixed prompt. Replaying the comparison from that
+workspace must reproduce the original results.
+
+The comparison disables Betterleaks validation and analysis. The loopback
+proxy observed no connections from either scanner on macOS. Direct connections
+remain unverified there. On Linux the test also requires `strace` to observe
+`connect`, `sendto`, `sendmsg` and `sendmmsg` on the scanner and its children.
+Separate HTTP and HTTPS probes check that the observers work.
+
 Run `bun test tests/permissions` to score the [permission cases](tests/permissions/cases.ts)
 for [#4](https://github.com/nb-99/gategoblin/issues/4). The synthetic static
 policy asks for every shell command except one explicit denial. Of six cases
