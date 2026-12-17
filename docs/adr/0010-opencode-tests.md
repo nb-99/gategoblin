@@ -1,6 +1,6 @@
 ---
-status: proposed
-date: 2026-12-15
+status: accepted
+date: 2026-12-16
 ---
 
 # Test the installed plugin in a real OpenCode server
@@ -22,31 +22,39 @@ external model traffic or dependencies on a developer's running server.
 
 ## Decision outcome
 
-Propose the second option. Pack the [server plugin][plugin] and install it in
-a fresh project outside the checkout. Start an isolated OpenCode server with
-temporary config, data and cache directories and a local fake provider. Use
-synthetic markers. Run on Linux and macOS against the minimum supported and
-current pinned V2 versions. Define the minimum from evidence.
+Keep fast unit tests. Require an installed-host test for each protection path
+before claiming support. Only a test at the destination can show what the host
+actually delivered or stored.
+
+Install the packaged [server plugin][plugin] in a fresh project outside the
+checkout. Start a real OpenCode server with temporary config, data and cache
+directories. Use the real scanner, controlled tools, synthetic markers and a
+local fake provider. Test the [distribution artifacts](0004-toolchain.md) on
+Linux and macOS against the minimum supported and current pinned V2 versions.
+Determine the minimum from passing tests.
 
 ## Consequences
 
-This adds slower CI and host pins. Start with one prompt and one tool result
-before extending the matrix. Report missing coverage as unsupported.
+The host matrix adds CI time and versions to maintain. Start with one prompt
+and one tool result. Report unverified paths as unsupported.
 
 ## Confirmation
 
-| Exercise | Inspect |
-| --- | --- |
-| Clean install, start, reload, stop | The packaged entry loads once per lifecycle with no checkout dependencies. |
-| Prompt, attachment, tool result and error | Inspect the actual provider request and stored history separately. |
-| Title, compaction, auxiliary and reviewer calls | Each final payload excludes the marker and preserves benign text. |
-| HTTP and WebSocket streams | Split a marker between chunks. Check displayed and persisted replies separately. |
-| Scanner timeout or malformed output | No unchecked payload reaches the provider. No raw fixture enters diagnostics. |
-| Review off, observe or unavailable | Protection remains active and review sends no permission reply. |
-| Approval once, refusal and changed target | Only the unchanged, authorized request receives one approval. |
+| Exercise                                        | Inspect                                                                                                           |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Clean install, start, reload, stop              | The packaged entry loads once per lifecycle with no checkout dependencies.                                        |
+| Prompt and attachment                           | Inspect the actual provider request and stored history separately.                                                |
+| Tool arguments                                  | Capture what the tool executed. Verify that an action requiring revision never runs.                              |
+| Tool results and errors                         | Split markers across chunks. Check display, storage and subsequent model requests separately.                     |
+| Title, compaction, auxiliary and reviewer calls | Each final payload excludes the marker and preserves benign text.                                                 |
+| HTTP and WebSocket delivery                     | Capture each transport independently, including retries.                                                          |
+| [Assistant text and reuse](0011-screening.md)   | A split marker survives display and storage but is absent from the next provider request.                         |
+| Missing scanner, timeout or malformed output    | No unchecked payload reaches the provider. No raw fixture enters diagnostics. Verify recovery with a new request. |
+| Review off, observe or unavailable              | Protection remains active and review sends no permission reply.                                                   |
+| Approval once, refusal and changed target       | Only an unchanged request that meets the [review criteria](0008-review.md) receives one approval.                 |
 
-Include a benign control request that must arrive. A disconnected test server
-must fail the test. Record the host version, OS and covered paths without raw
-payloads. Require the corresponding cases before advertising a capability.
+For each redaction case, verify that benign text from the same payload arrives
+without the marker. A disconnected test server must fail the test. Record the
+host version, OS and covered paths without raw payloads.
 
 [plugin]: https://opencode.ai/docs/build/plugins/

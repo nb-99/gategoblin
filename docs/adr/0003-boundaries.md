@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-15
 ---
 
@@ -23,16 +23,24 @@ OpenCode, filesystem state and external services.
 
 ## Decision outcome
 
-Propose graph checks with the first TypeScript modules. Compose adapters at
-the entry point. Keep the protection and review cores independent of adapters
-and each other. Reserve Node and Bun built-ins for use outside the cores.
-Only the OpenCode adapter may import the SDK in production. Reject cycles
-and production imports of tests.
+Keep protection and review decisions pure. Neither core may depend on the
+other or on adapters, even through a helper or a type-only import. Wire
+adapters at the plugin entry point and pass dependencies through plain
+TypeScript functions and interfaces. Only the OpenCode adapter may import
+the SDK in production.
+
+Use [dependency-cruiser](../../.dependency-cruiser.mjs) to check the resolved
+graph, reject cycles and prevent production code from importing tests. Keep
+all Node and Bun built-ins out of both cores, including deterministic utilities
+such as `node:path`. Use [ESLint](../../eslint.config.mjs) to catch runtime
+access through restricted globals and `import.meta` outside adapters.
 
 ## Consequences
 
-The graph adds a check to maintain. It cannot prove that an injected model
-client screens requests. Test that behavior at the receiving endpoint.
+Strict boundaries keep the cores portable but also exclude pure runtime
+utilities. Revisit a specific restriction when a concrete use case would
+otherwise require a needless wrapper. The graph cannot prove that an injected
+model client screens requests. Test that behavior at the receiving endpoint.
 
 ## Confirmation
 

@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-15
 ---
 
@@ -17,22 +17,29 @@ tools work without teaching the plugin about every credential store.
 
 ## Considered options
 
-- Own process isolation, credential routing and model protection together.
-- Screen content and review eligible requests inside OpenCode. Delegate
-  containment and credentials to the deployment.
+- Build process isolation and credential management into GateGoblin.
+- Require a verified external sandbox before enabling content protection.
+- Support standalone content protection and let deployments enforce isolation.
 
 ## Decision outcome
 
-Propose the second option. OpenCode owns static permissions. GateGoblin
-can narrow a decision but cannot override a denial or grant service access.
+GateGoblin screens model-bound content without requiring an external sandbox.
+It can optionally review eligible permission requests. OpenCode owns static
+permissions. GateGoblin cannot override a denial or grant service access.
+
+The deployment controls process isolation, filesystem and network access,
+and credential delivery. Operators can require a sandbox independently of
+the plugin. This keeps screening portable across different execution environments.
 
 ## Consequences
 
-The plugin is portable. Operators still need an execution boundary. A
-scanner cannot establish that a document is safe to share.
+Users can adopt secret protection before choosing an isolation provider.
+Standalone operation does not limit what a tool can read or where it can
+send data directly. A scanner cannot establish that a document is safe to share.
 
 ## Confirmation
 
-In a controlled integration, permit the read, screen the returned fixture and
-verify the model never receives its marker. A denied action must stay denied
-with review enabled. Document which protections depend on the deployment.
+In the [installed-plugin test](0010-opencode-tests.md), start OpenCode without
+an external sandbox. Permit a tool to read a synthetic fixture. Verify that
+the provider receives the benign text without the secret marker. With review
+enabled, verify that a tool denied by OpenCode never runs.

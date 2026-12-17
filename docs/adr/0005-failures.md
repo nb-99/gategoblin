@@ -1,6 +1,6 @@
 ---
-status: proposed
-date: 2026-12-15
+status: accepted
+date: 2026-12-16
 ---
 
 # Withhold unscreened content and defer uncertain actions
@@ -22,17 +22,31 @@ Prevent unverified transmission and preserve the user's control of actions.
 
 ## Decision outcome
 
-Propose withholding unscreened content and any command or upload whose
-meaning would change after redaction. Defer to the user when review fails
-or screening obscures the evidence. Without a user, withhold approval.
+If screening fails, withhold the affected content. If the scanner is unavailable
+at startup, keep the plugin active, report the failure without exposing the
+content and block affected deliveries. Once the scanner recovers, screen each
+new request normally. Never release previously unchecked content on recovery.
+
+A completed scan that flags a value is a finding, not a scanner failure.
+Redact findings in informational content. If redaction would change a command,
+file write or upload, withhold the action and ask the user to revise it.
+Whether to allow intentional disclosure after a successful scan remains an
+[open screening question](0011-screening.md).
+
+If review fails or screening obscures evidence needed for a decision, leave
+the native permission request pending for the user. Without a user, withhold
+approval. Approving an action does not authorize sending unscreened content.
 
 ## Consequences
 
-Unrelated work can continue. Unsupported host paths may need to be disabled
-by the deployment if the plugin cannot stop them.
+Unrelated work can continue, but a scanner outage can interrupt model calls.
+Treat any host path that cannot block affected deliveries as unsupported.
+Deployments that require protection must disable those paths.
 
 ## Confirmation
 
-Simulate a missing scanner, timeout and malformed result. Assert zero affected
-deliveries. Simulate unavailable review and check the native request remains
-pending with no automatic reply. Verify normal operation after recovery.
+In the [installed-plugin test](0010-opencode-tests.md), start without a scanner,
+then simulate a timeout and a malformed result. Verify zero affected deliveries.
+Restore the scanner and verify that a new benign request reaches the provider
+without restarting the session. Verify that an action requiring revision never
+runs and that unavailable review leaves a request pending without a reply.
