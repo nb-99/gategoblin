@@ -13,18 +13,31 @@ function decide(use: Use, input: string, output: string): ScreeningDecision {
   return { kind: "redacted", text: output };
 }
 
+// Await in a separate frame so Bun can collect the chunks while a scan waits.
+async function finish(
+  use: Use,
+  input: string,
+  pending: Promise<string>,
+): Promise<ScreeningDecision> {
+  try {
+    return decide(use, input, await pending);
+  } catch {
+    // Scanner errors can repeat the input.
+    return { kind: "failed" };
+  }
+}
+
 // Supply all chunks of one delivery. The adapter must validate the reply
 // for this exact input or reject the scan.
-export async function screen(
+export function screen(
   use: Use,
   chunks: readonly string[],
   scan: (input: string) => Promise<string>,
 ): Promise<ScreeningDecision> {
   try {
     const input = chunks.join("");
-    return decide(use, input, await scan(input));
+    return finish(use, input, scan(input));
   } catch {
-    // Scanner errors can repeat the input.
-    return { kind: "failed" };
+    return Promise.resolve({ kind: "failed" });
   }
 }
