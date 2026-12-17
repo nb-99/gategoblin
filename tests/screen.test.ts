@@ -75,7 +75,7 @@ function fragment(input: string, cuts: number[]) {
 test("chunk boundaries preserve benign text and never expose a split marker", async () => {
   const benign = fc.string({ unit: "binary", maxLength: 40 });
   await fc.assert(
-    fc.asyncProperty(
+    fc.property(
       benign,
       benign,
       fc.integer({ min: 0, max: syntheticMarkers.length - 1 }),

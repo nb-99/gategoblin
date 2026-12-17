@@ -30,15 +30,18 @@ const multiline = [
 ].join("\n");
 export const syntheticMarkers = [github, gitlab, multiline] as const;
 
-function failureReport(value: string): string {
-  const result = fc.check(
-    fc.property(fc.tuple(fc.nat(1000), fc.constant(value)), ([n]) => n < 10),
-    { seed: 42 },
-  );
-  const report = fc.defaultReportMessage(result);
-  if (!report || result.numShrinks === 0)
-    throw new Error("Expected a minimized counterexample");
-  return report;
+async function failureReport(value: string): Promise<string> {
+  try {
+    await fc.assert(
+      fc.property(fc.tuple(fc.nat(1000), fc.constant(value)), ([n]) => n < 10),
+      { seed: 42 },
+    );
+  } catch (error) {
+    // Capture the real v5 report without letting a counterexample reach the test runner.
+    if (error instanceof Error && /^Shrunk [1-9]\d* time/m.test(error.message))
+      return error.message;
+  }
+  throw new Error("Expected a minimized counterexample");
 }
 
 // Normalize scanner replacements to [REDACTED] before comparing outputs.
@@ -107,9 +110,9 @@ export const screeningCases: readonly ScreeningCase[] = [
   {
     id: "result-fast-check",
     surface: "tool-result",
-    chunks: [failureReport(github)],
+    chunks: [await failureReport(github)],
     expected: "redact",
-    output: failureReport("[REDACTED]"),
+    output: await failureReport("[REDACTED]"),
   },
   {
     id: "error-repeated",
