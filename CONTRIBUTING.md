@@ -68,6 +68,17 @@ dependencies installed. Run this command from the development shell:
 bun --no-install tests/permissions/replay.ts "$REVIEWER_CHECKOUT" | diff - tests/permissions/previous.json
 ```
 
+Run `nix develop -c bun test tests/host` to check the [OpenCode baseline](tests/host/baseline.test.ts)
+for [#6](https://github.com/nb-99/gategoblin/issues/6). The development shell
+pins OpenCode 2.5.0. The test starts a private server in a temporary project
+and allows it to read `sample.txt`. A loopback provider checks the prompt
+and tool result. A second server reads both from stored history. A separate
+test disconnects the provider and checks that delivery fails.
+
+`just test`, the pre-push hook and CI all run this baseline before GateGoblin
+is installed. The test fails if it detects system-wide OpenCode configuration
+or managed preferences because the host loads them even with a temporary home.
+
 ## Prepare a release
 
 Use a commit SHA for an unreleased snapshot. For a versioned preview, use
