@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-15
 ---
 
@@ -17,21 +17,38 @@ package install. Typecheck source and tests with strict TypeScript.
 
 ## Considered options
 
+Development tools:
+
 - npm has a simple single-package workflow and mature Nix integration.
 - pnpm isolates dependencies and shares storage across projects.
 - Bun can install and test with one tool but ties both tasks to one runtime.
 
+Distribution formats:
+
+- TypeScript source avoids a build step but requires host transpilation.
+- Compiled JavaScript preserves module boundaries and uses standard imports.
+- A bundle can reduce installed dependencies but adds a bundler and makes
+  the shipped code harder to inspect.
+
 ## Decision outcome
 
-Propose a pinned Nix shell and `just` recipes. Trial pnpm with one frozen
-lockfile and Bun for tests. Keep host-facing code portable. Use npm instead
-if pnpm complicates reproducible Nix packaging. Include the official plugin
-SDK in the trial so the checks exercise its real dependency tree.
+Use the [pinned Nix shell](../../flake.nix) and [just recipes](../../justfile)
+for development and CI. Manage JavaScript dependencies with pnpm and one
+frozen lockfile. Typecheck source and tests with strict TypeScript and run
+tests with Bun. Reconsider npm for dependency management if pnpm materially
+complicates reproducible Nix builds.
+
+Distribute compiled, unbundled JavaScript using ECMAScript modules (ESM).
+Keep runtime dependencies explicit and exclude development tools from the
+installed plugin. Support both a standard npm package and declarative Nix
+installation. The npm installation must work without Nix or the development
+shell. Decide how to distribute the scanner after its [evaluation](0007-scanner.md).
 
 ## Consequences
 
-Separate tools let us test the actual host independently but add versions to
-maintain. A successful Bun test run does not prove installability. TypeScript
+Compilation adds a build step but avoids relying on the host to transpile
+TypeScript. Each emitted import must resolve from the installed package.
+A successful Bun test run does not prove installability. TypeScript
 checks SDK usage but skips declaration-file checks because `@opencode/ai`
 2.5.1 has incompatible optional `usage` fields. On SDK upgrades, retry
 `node_modules/.bin/tsc --skipLibCheck false`.
@@ -39,5 +56,10 @@ checks SDK usage but skips declaration-file checks because `@opencode/ai`
 ## Confirmation
 
 Install from a clean checkout twice without lockfile drift. Typecheck source
-and tests, including unchecked indexing and exact optional properties. Load
-the packed plugin outside the checkout as described in [0010](0010-opencode-tests.md).
+and tests, including unchecked indexing and exact optional properties.
+
+Before publishing, install the actual npm tarball outside the checkout with
+development dependencies omitted. Verify that OpenCode loads the compiled
+entry point using the [host matrix](0010-opencode-tests.md). Repeat the load
+test with the Nix package and verify reproducible builds from pinned inputs.
+Both distribution checks remain pending until the plugin is packaged.

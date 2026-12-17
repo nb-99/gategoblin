@@ -1,9 +1,9 @@
 ---
-status: proposed
-date: 2026-12-15
+status: accepted
+date: 2026-12-16
 ---
 
-# Evaluate one local scanner for repository and runtime use
+# Evaluate runtime screening with a local CLI subprocess first
 
 ## Context and problem statement
 
@@ -21,12 +21,33 @@ maintained rules and reproducible binaries on macOS and Linux.
 - [Gitleaks](https://github.com/gitleaks/gitleaks) for repository checks and
   Betterleaks for runtime redaction while V2 stabilizes.
 
+The runtime integration options have different operational costs. These are
+estimates to guide the evaluation, not benchmark results.
+
+| Criterion                      | CLI subprocess        | Persistent local process            | Native library integration |
+| ------------------------------ | --------------------- | ----------------------------------- | -------------------------- |
+| Implementation complexity      | Low                   | Medium                              | High                       |
+| Startup overhead               | Per invocation        | Once per process                    | Once per library load      |
+| Separate process from OpenCode | Yes                   | Yes                                 | Depends on integration     |
+| Lifecycle management           | Simple                | Manage startup, health and restarts | Runtime-specific           |
+| Packaging                      | Standalone executable | Executable and service setup        | Platform-specific bindings |
+| Maintenance                    | Low                   | Medium                              | High                       |
+
 ## Decision outcome
 
-Trial pinned Betterleaks V2 for staged additions and Git history. Propose
-evaluating it for runtime redaction against Gitleaks separately.
-Disable external validation and analysis. Keep runtime rules independent of
-untrusted workspace settings and repository fixture exceptions.
+Use pinned Betterleaks V2 for staged additions and Git history. For runtime
+screening, evaluate Betterleaks V2 first, with Gitleaks as the comparison
+baseline. The runtime scanner selection remains open.
+
+Start with a CLI subprocess per scan. It lets us measure the cost of screening
+without first building a service or maintaining native bindings. Prefer
+maintained upstream detection and redaction features. Revisit the integration
+only if measurements show that process startup or execution overhead prevents
+us from meeting the request budget.
+
+Run detection locally with external validation and analysis disabled. Use
+trusted deployment settings for runtime screening. Never inherit repository
+rules or fixture exceptions into the runtime policy.
 
 ## Consequences
 
@@ -43,6 +64,12 @@ must reject staged markers, allow unstaged ones and report deleted markers
 without printing their values. Coverage depends on scanner defaults, including
 file exclusions. History checks cover text patches, not every binary blob.
 
-For runtime use, require all mandatory markers removed, benign control text
-preserved and zero outbound requests. Compare false positives, startup cost
-and tail latency before choosing.
+For runtime use, test both scanners on the same synthetic inputs and outputs,
+including multiline values, structured data, fragmented streams, large contexts
+and repeated requests. Require all mandatory markers removed, benign control
+text preserved and zero outbound scanner requests. Verify the [failure policy](0005-failures.md)
+with a missing scanner, timeouts and malformed results.
+
+Compare missed detections, false positives, throughput, memory use and tail
+latency on macOS and Linux. Measure startup separately from scanning time
+before deciding whether to evaluate a persistent process or native bindings.

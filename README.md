@@ -8,13 +8,21 @@ to approve. There is no installable plugin yet.
 
 ## Two jobs for one goblin
 
-- **Protect secrets.** Screen content locally before a model sees it. If a
-  check fails, withhold the affected content.
+The [single-plugin design](docs/adr/0002-plugin.md) requires secret protection
+whenever GateGoblin is loaded. Permission review is off by default.
+
+- **Protect secrets.** [Screen prompts, attachments, tool inputs and outputs,
+  and outgoing model requests](docs/adr/0011-screening.md) locally. If a check
+  fails, withhold the affected content.
 - **Review permissions.** Optionally compare a pending action with what the
   user asked for. If the evidence is unclear, leave the decision to the user.
 
-Process isolation and credential access belong to the deployment. See the
-[proposed boundaries](docs/adr/0001-scope.md) and the
+Ordinary assistant replies stream to the user and enter local history without
+screening. GateGoblin screens that text if a tool or model request reuses it.
+
+The design supports secret protection without an external sandbox. The
+deployment controls process isolation and credential access. See the
+[scope decision](docs/adr/0001-scope.md) and the
 [OpenCode integration test plan](docs/adr/0010-opencode-tests.md).
 
 ## Development
