@@ -64,6 +64,9 @@ must reject staged markers, allow unstaged ones and report deleted markers
 without printing their values. Coverage depends on scanner defaults, including
 file exclusions. History checks cover text patches, not every binary blob.
 
+Betterleaks 2.0.3 passed the same repository hygiene checks during the
+[upgrade to the stable release](https://github.com/nb-99/gategoblin/pull/34).
+
 For runtime use, test both scanners on the same synthetic inputs and outputs,
 including multiline values, structured data, fragmented streams, large contexts
 and repeated requests. Require all mandatory markers removed, benign control
