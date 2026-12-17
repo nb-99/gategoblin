@@ -44,6 +44,14 @@ test("a changed target withholds the action even without a replacement marker", 
   expect(Object.keys(result)).toEqual(["kind"]);
 });
 
+test("a synchronous scanner error fails without exposing the input", async () => {
+  const result = await screen("content", ["synthetic input"], (input) => {
+    throw new Error(input);
+  });
+  expect(result.kind).toBe("failed");
+  expect(Object.keys(result)).toEqual(["kind"]);
+});
+
 for (const use of ["content", "action"] as const) {
   test(`${use}: failed scan returns neither fragments nor error details`, async () => {
     const chunks = ["prefix", syntheticMarkers[0]];
@@ -81,18 +89,18 @@ test("chunk boundaries preserve benign text and never expose a split marker", as
         const chunks = fragment(input, [inside, ...cuts]);
         const content = await screen("content", chunks, scan);
         const action = await screen("action", chunks, scan);
-        const clean = await screen(
-          "content",
-          fragment(before + after, cuts),
-          scan,
-        );
+        const benignChunks = fragment(before + after, cuts);
+        const clean = await screen("content", benignChunks, scan);
+        const unchanged = await screen("action", benignChunks, scan);
         return (
           content.kind === "redacted" &&
           content.text === before + "[REDACTED]" + after &&
           action.kind === "withheld" &&
           !("text" in action) &&
           clean.kind === "clean" &&
-          clean.text === before + after
+          clean.text === before + after &&
+          unchanged.kind === "clean" &&
+          unchanged.text === before + after
         );
       },
     ),
