@@ -58,6 +58,10 @@ bench-scanners:
 bench-integrations:
     bun --no-install tests/scanners/integrations.ts
 
+# Compare regex engines and compilation modes on varied developer inputs.
+bench-engines:
+    bun --no-install tests/scanners/engines.ts
+
 # Check the shipped documentation, including both project skills.
 docs:
     rumdl check README.md CONTRIBUTING.md docs/adr .agents/skills

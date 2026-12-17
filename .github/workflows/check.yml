@@ -14,6 +14,10 @@ on:
         description: Compare stable CLI and persistent redaction
         type: boolean
         default: false
+      engines:
+        description: Compare regex engines and compilation modes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,7 +26,7 @@ jobs:
   check:
     name: Repository checks
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.integrations && 25 || 10 }}
+    timeout-minutes: ${{ inputs.engines && 60 || inputs.integrations && 25 || 10 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,3 +38,5 @@ jobs:
         run: nix develop -c just bench-scanners
       - if: inputs.integrations
         run: nix develop .#evaluation -c just bench-integrations
+      - if: inputs.engines
+        run: nix develop .#evaluation -c just bench-engines
