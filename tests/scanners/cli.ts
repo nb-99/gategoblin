@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 export const scanners = ["betterleaks", "gitleaks"] as const;
 export type Scanner = (typeof scanners)[number];
-export const versions = { betterleaks: "2.0.0-rc.23", gitleaks: "8.30.1" };
+export const versions = { betterleaks: "2.0.3", gitleaks: "8.30.1" };
 const findings = 23;
 
 export function executable(name: string) {
@@ -15,12 +15,12 @@ export function executable(name: string) {
 
 export const engines = ["re2", "stdlib"] as const;
 export type Engine = (typeof engines)[number];
-export const stableVersion = "2.0.3";
 
 function betterleaks(engine?: Engine) {
-  return engine
-    ? [executable("TEST_STABLE"), `--regex-engine=${engine}`]
-    : [executable("TEST_BETTERLEAKS")];
+  return [
+    executable("TEST_BETTERLEAKS"),
+    ...(engine ? [`--regex-engine=${engine}`] : []),
+  ];
 }
 
 export function detector(scanner: Scanner, engine?: Engine) {
@@ -148,11 +148,8 @@ export function versionCommand(scanner: Scanner) {
 
 type Result = { code: number; output: string };
 
-export function checkVersion(
-  scanner: Scanner,
-  { code, output }: Result,
-  version = versions[scanner],
-) {
+export function checkVersion(scanner: Scanner, { code, output }: Result) {
+  const version = versions[scanner];
   const expected =
     scanner === "betterleaks" ? version : `gitleaks version ${version}`;
   if (code !== 0 || output.trim() !== expected)
