@@ -10,6 +10,10 @@ on:
         description: Measure scanner subprocess costs
         type: boolean
         default: false
+      integrations:
+        description: Compare stable CLI and persistent redaction
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,7 +22,7 @@ jobs:
   check:
     name: Repository checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: ${{ inputs.integrations && 25 || 10 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,3 +32,5 @@ jobs:
       - run: nix develop -c just install check
       - if: inputs.benchmark
         run: nix develop -c just bench-scanners
+      - if: inputs.integrations
+        run: nix develop .#evaluation -c just bench-integrations

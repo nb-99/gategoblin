@@ -112,6 +112,23 @@ runs each workload 50 more times under GNU time, checks the results again
 and uses the highest scanner RSS. These runs do not contribute to latency
 or throughput.
 
+Run `nix develop .#evaluation -c just bench-integrations` for the [persistent helper](https://github.com/nb-99/gategoblin/issues/31)
+and [stable CLI](https://github.com/nb-99/gategoblin/issues/32) comparison.
+On Linux x86-64, enable `integrations` in **Checks**. The evaluation shell
+builds the helper against Betterleaks 2.0.3 using upstream's Go module lock.
+The release CLI uses Go 1.27.5. The helper uses Nix's Go 1.27.4. Both disable
+cgo and strip debug symbols. Compare the first and warm marked 1 KiB rows
+to isolate reuse within the same binary.
+Both integrations run the corpus with RE2 and Go's standard regex engine,
+two workers each. The repository checks still use 2.0.0-rc.23.
+
+`first` times a new helper through its first 1 KiB response with a marker.
+`warm` reuses one helper per engine for all workloads. Both include framing
+and pipe transfers. The harness alternates `cli` and `warm` order each round.
+The last two columns compare each helper p95 with the matching CLI p95
+in milliseconds saved and speedup. Warm rows share the session's peak RSS.
+On Linux the memory pass replays the full session in a fresh helper.
+
 Run `bun test tests/permissions` to score the [permission cases](tests/permissions/cases.ts)
 for [#4](https://github.com/nb-99/gategoblin/issues/4). The synthetic static
 policy asks for every shell command except one explicit denial. Of six cases

@@ -18,9 +18,9 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           betterleaks = pkgs.callPackage ./nix/betterleaks.nix { };
-        in
-        {
-          default = pkgs.mkShellNoCC {
+          stable = pkgs.callPackage ./nix/betterleaks.nix { stable = true; };
+          helper = pkgs.callPackage ./nix/scanner-helper.nix { };
+          tools = {
             # Git hooks check LEFTHOOK_BIN before the launcher in lefthook.yml.
             # Run the pinned binary directly to avoid entering this shell twice.
             LEFTHOOK_BIN = "${pkgs.lefthook}/bin/lefthook";
@@ -42,6 +42,16 @@
               rumdl
             ];
           };
+        in
+        {
+          default = pkgs.mkShellNoCC tools;
+          evaluation = pkgs.mkShellNoCC (
+            tools
+            // {
+              TEST_STABLE = "${stable}/bin/betterleaks";
+              TEST_HELPER = "${helper}/bin/scanner-helper";
+            }
+          );
         }
       );
     };

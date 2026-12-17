@@ -13,7 +13,17 @@ export function executable(name: string) {
   return path;
 }
 
-export function detector(scanner: Scanner) {
+export const engines = ["re2", "stdlib"] as const;
+export type Engine = (typeof engines)[number];
+export const stableVersion = "2.0.3";
+
+function betterleaks(engine?: Engine) {
+  return engine
+    ? [executable("TEST_STABLE"), `--regex-engine=${engine}`]
+    : [executable("TEST_BETTERLEAKS")];
+}
+
+export function detector(scanner: Scanner, engine?: Engine) {
   const flags =
     scanner === "betterleaks"
       ? [
@@ -31,8 +41,11 @@ export function detector(scanner: Scanner) {
           "-",
         ];
   return [
-    executable(`TEST_${scanner.toUpperCase()}`),
+    ...(scanner === "betterleaks"
+      ? betterleaks(engine)
+      : [executable("TEST_GITLEAKS")]),
     "stdin",
+    ...(engine ? ["--jobs=2"] : []),
     "--no-banner",
     "--redact",
     `--exit-code=${findings}`,
@@ -40,7 +53,7 @@ export function detector(scanner: Scanner) {
   ];
 }
 
-type Environment = { cwd: string; env: Record<string, string> };
+export type Environment = { cwd: string; env: Record<string, string> };
 
 export async function invoke(
   options: Environment,
@@ -86,28 +99,38 @@ export async function observe(
   input: string,
   control = false,
 ) {
-  if (process.platform !== "linux") return invoke(options, command, input);
+  return traceNetwork(
+    options,
+    command,
+    (cmd) => invoke(options, cmd, input),
+    control,
+  );
+}
+
+export async function traceNetwork<T>(
+  options: Environment,
+  command: string[],
+  run: (cmd: string[]) => Promise<T>,
+  control = false,
+) {
+  if (process.platform !== "linux") return run(command);
   const trace = join(options.cwd, "network.trace");
   const calls = "connect,sendto,sendmsg,sendmmsg";
-  const result = await invoke(
-    options,
-    [
-      executable("TEST_STRACE"),
-      "--kill-on-exit",
-      "-f",
-      "-qq",
-      "-e",
-      `trace=${calls}`,
-      "-e",
-      `raw=${calls}`,
-      "-e",
-      "signal=none",
-      "-o",
-      trace,
-      ...command,
-    ],
-    input,
-  );
+  const result = await run([
+    executable("TEST_STRACE"),
+    "--kill-on-exit",
+    "-f",
+    "-qq",
+    "-e",
+    `trace=${calls}`,
+    "-e",
+    `raw=${calls}`,
+    "-e",
+    "signal=none",
+    "-o",
+    trace,
+    ...command,
+  ]);
   const log = readFileSync(trace, "utf8");
   const attempted = calls.split(",").some((call) => log.includes(`${call}(`));
   if (attempted !== control)
@@ -125,11 +148,13 @@ export function versionCommand(scanner: Scanner) {
 
 type Result = { code: number; output: string };
 
-export function checkVersion(scanner: Scanner, { code, output }: Result) {
+export function checkVersion(
+  scanner: Scanner,
+  { code, output }: Result,
+  version = versions[scanner],
+) {
   const expected =
-    scanner === "betterleaks"
-      ? versions.betterleaks
-      : `gitleaks version ${versions.gitleaks}`;
+    scanner === "betterleaks" ? version : `gitleaks version ${version}`;
   if (code !== 0 || output.trim() !== expected)
     throw new Error(`Unexpected ${scanner} version`);
 }
@@ -172,8 +197,14 @@ export function report(scanner: Scanner, { code, output }: Result) {
   });
 }
 
-export function redactor() {
-  return [executable("TEST_BETTERLEAKS"), "redact", "--whole", "-"];
+export function redactor(engine?: Engine) {
+  return [
+    ...betterleaks(engine),
+    "redact",
+    "--whole",
+    ...(engine ? ["--jobs=2"] : []),
+    "-",
+  ];
 }
 
 export function redactedText({ code, output }: Result) {

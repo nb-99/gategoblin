@@ -17,15 +17,15 @@ import {
 } from "./cli.ts";
 
 const MiB = 1024 ** 2;
-const warmups = 3;
-const repetitions = 50;
-const limits = {
+export const warmups = 3;
+export const repetitions = 50;
+export const limits = {
   routine: { p95Ms: 50, scansPerSecond: 20 },
   long: { p95Ms: 250, mibPerSecond: 4 },
   peakMiB: 128,
 };
 
-type Sample = { ms: number; peakBytes: number };
+export type Sample = { ms: number; peakBytes: number };
 
 function median(values: number[]) {
   const sorted = values.toSorted((a, b) => a - b);
@@ -103,8 +103,9 @@ export function verify(
   operation: Operation,
   { expected, markerLine }: Workload,
   result: { code: number; output: string },
+  version = versions[scanner],
 ) {
-  if (operation === "version") return checkVersion(scanner, result);
+  if (operation === "version") return checkVersion(scanner, result, version);
   if (operation === "redact") {
     if (redactedText(result) !== expected)
       throw new Error("Incorrect benchmark redaction");
@@ -121,16 +122,18 @@ export function verify(
     throw new Error("Incorrect benchmark detection");
 }
 
-function series(
+export function series(
   scanner: Scanner,
   operation: Operation,
   command: string[],
   workloads: Workload[],
+  version = versions[scanner],
 ) {
   return workloads.map((workload) => ({
     scanner,
     operation,
     command,
+    version,
     workload,
     samples: [] as Sample[],
   }));
@@ -138,18 +141,18 @@ function series(
 
 // On Linux, Bun's resident pages before exec can set a floor on child peak RSS.
 // Measure a fresh scanner under a small parent, outside the latency pass.
-async function measureLinuxMemory(
+export async function linuxPeak(
   cwd: string,
-  runs: ReturnType<typeof series>,
+  run: (prefix: string[]) => Promise<void>,
+  deadline = "5s",
 ) {
   const rss = join(cwd, "peak-kib");
-  const options = { cwd, env: { HOME: cwd, TMPDIR: cwd } };
   const prefix = [
     // Kill the whole measurement group before invoke's own deadline.
     executable("TEST_TIMEOUT"),
     "-s",
     "KILL",
-    "5s",
+    deadline,
     executable("TEST_TIME"),
     "-q",
     "-f",
@@ -157,28 +160,35 @@ async function measureLinuxMemory(
     "-o",
     rss,
   ];
+  await run(prefix);
+  const kib = Number(readFileSync(rss, "utf8"));
+  unlinkSync(rss);
+  if (!Number.isSafeInteger(kib) || kib <= 0)
+    throw new Error("Invalid GNU time peak RSS");
+  return kib * 1024;
+}
+
+export async function measureLinuxMemory(
+  cwd: string,
+  runs: ReturnType<typeof series>,
+) {
+  const options = { cwd, env: { HOME: cwd, TMPDIR: cwd } };
   for (const run of runs) {
     for (const sample of run.samples) {
-      const result = await invoke(
-        options,
-        [...prefix, ...run.command],
-        run.workload.input,
-        10000,
-      );
-      verify(run.scanner, run.operation, run.workload, result);
-      const kib = Number(readFileSync(rss, "utf8"));
-      unlinkSync(rss);
-      if (!Number.isSafeInteger(kib) || kib <= 0)
-        throw new Error("Invalid GNU time peak RSS");
-      sample.peakBytes = kib * 1024;
+      sample.peakBytes = await linuxPeak(cwd, async (prefix) => {
+        const result = await invoke(
+          options,
+          [...prefix, ...run.command],
+          run.workload.input,
+          10000,
+        );
+        verify(run.scanner, run.operation, run.workload, result, run.version);
+      });
     }
   }
 }
 
-async function benchmark() {
-  using root = mkdtempDisposableSync(join(tmpdir(), "scanner-costs-"));
-  const cwd = root.path;
-  const options = { cwd, env: { HOME: cwd, TMPDIR: cwd } };
+export function requests() {
   const empty = workload("");
   const workloads = [
     empty,
@@ -188,6 +198,29 @@ async function benchmark() {
       request(bytes, true),
     ]),
   ];
+  return { empty, workloads };
+}
+
+export async function measureCli(
+  options: Parameters<typeof invoke>[0],
+  run: ReturnType<typeof series>[number],
+  record: boolean,
+) {
+  const start = performance.now();
+  const result = await invoke(options, run.command, run.workload.input);
+  const ms = performance.now() - start;
+  verify(run.scanner, run.operation, run.workload, result, run.version);
+  const { peakBytes } = result;
+  if (!peakBytes || !Number.isFinite(peakBytes) || peakBytes < 0)
+    throw new Error("Missing child peak RSS");
+  if (record) run.samples.push({ ms, peakBytes });
+}
+
+async function benchmark() {
+  using root = mkdtempDisposableSync(join(tmpdir(), "scanner-costs-"));
+  const cwd = root.path;
+  const options = { cwd, env: { HOME: cwd, TMPDIR: cwd } };
+  const { empty, workloads } = requests();
   const groups = [
     ...scanners.map((scanner) =>
       series(scanner, "version", versionCommand(scanner), [empty]),
@@ -200,14 +233,7 @@ async function benchmark() {
   const runs = groups.flat();
   for (let round = -warmups; round < repetitions; round++) {
     for (const run of runs) {
-      const start = performance.now();
-      const result = await invoke(options, run.command, run.workload.input);
-      const ms = performance.now() - start;
-      verify(run.scanner, run.operation, run.workload, result);
-      const { peakBytes } = result;
-      if (!peakBytes || !Number.isFinite(peakBytes) || peakBytes < 0)
-        throw new Error("Missing child peak RSS");
-      if (round >= 0) run.samples.push({ ms, peakBytes });
+      await measureCli(options, run, round >= 0);
     }
     runs.reverse();
   }
