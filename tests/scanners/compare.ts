@@ -10,9 +10,11 @@ import {
   checkVersion,
   detector,
   observe,
-  redact,
+  redactedText,
+  redactor,
   report,
   scanners,
+  versionCommand,
 } from "./cli.ts";
 
 const [github, gitlab, key] = syntheticMarkers;
@@ -122,7 +124,10 @@ export async function compare() {
     connections = 0;
     const results = [];
     for (const scanner of scanners) {
-      await checkVersion(options, scanner);
+      checkVersion(
+        scanner,
+        await observe(options, versionCommand(scanner), ""),
+      );
       for (const sample of screeningCases) {
         const input = sample.chunks.join("");
         const found = report(
@@ -133,7 +138,7 @@ export async function compare() {
         const flagged = found.length > 0;
         const text =
           scanner === "betterleaks"
-            ? await redact(options, input)
+            ? redactedText(await observe(options, redactor(), input))
             : flagged
               ? undefined
               : input;

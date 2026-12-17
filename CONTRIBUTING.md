@@ -80,6 +80,32 @@ remain unverified there. On Linux the test also requires `strace` to observe
 `connect`, `sendto`, `sendmsg` and `sendmmsg` on the scanner and its children.
 Separate HTTP and HTTPS probes check that the observers work.
 
+Run `nix develop -c just bench-scanners` on an idle host for [#10](https://github.com/nb-99/gategoblin/issues/10).
+For Linux x86-64, run the **Checks** workflow manually with `benchmark` enabled.
+The [benchmark](tests/scanners/benchmark.ts) reports budget misses without
+making host speed a CI requirement. A wrong version, incorrect result or
+missing memory measurement stops the run.
+
+| Input size       | Maximum p95 | Minimum throughput | Maximum child peak RSS |
+| ---------------- | ----------: | -----------------: | ---------------------: |
+| 1 KiB and 64 KiB |       50 ms |         20 scans/s |                128 MiB |
+| 1 MiB            |      250 ms |            4 MiB/s |                128 MiB |
+
+We set these per-scan targets before measuring. Each row uses three warmups
+and 50 measured subprocesses. Rounds alternate order. Both detectors scan
+the same repeated text with either a placeholder or a synthetic marker on
+the last line. Each detector must report the expected rule and line for the
+marker and no findings for the clean input. Betterleaks also runs a separate
+whole-text redaction pass that must return the exact expected text.
+
+Timings include process startup, input and output collection. They exclude
+tracing and result checks. Throughput uses total measured time per row.
+The report gives the median, nearest-rank p95 and largest child peak resident
+set size (RSS). `--version` estimates launch cost. Empty and one-byte scans
+measure fixed costs with the scan flags. `extra_ms` is the median difference
+from the same round's one-byte scan. It includes data transfer and can be
+negative under noise.
+
 Run `bun test tests/permissions` to score the [permission cases](tests/permissions/cases.ts)
 for [#4](https://github.com/nb-99/gategoblin/issues/4). The synthetic static
 policy asks for every shell command except one explicit denial. Of six cases
