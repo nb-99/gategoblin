@@ -26,6 +26,8 @@ and support [npm and Nix installations](0004-toolchain.md) on macOS and Linux.
   [comparison][comparison] found no replacement text and three shifted spans.
 - A Betterleaks CLI per scan isolates failures. Both the [prerelease][costs]
   in [#10][startup] and the stable CLI in [#32][stable] missed the Linux budget.
+- In-process native bindings avoid pipe transfers but tie packaging to the
+  host runtime. A native crash could bring down the OpenCode server.
 - A persistent Go helper reuses the upstream redactor. Both engines matched
   all 12 expected outcomes in [#31][helper]. Go's standard library had lower
   routine p95 latency and peak memory than RE2 on both measured hosts.
@@ -37,37 +39,42 @@ and support [npm and Nix installations](0004-toolchain.md) on macOS and Linux.
 Pin Betterleaks 2.0.3 and reuse its Go redactor with the standard library's
 regular expression engine.
 
-Start one helper during [plugin setup](0002-plugin.md). Sessions at the same
-active OpenCode location share it. Stop it and reject pending requests on
-unload. Use private, length-prefixed stdin and stdout pipes. Validate each
+Each [plugin setup](0002-plugin.md) creates one instance that owns one helper
+and queue. OpenCode 2.5.0 scopes [plugin instances][scope] to a [location][key]:
+the normalized directory and optional workspace ID. All sessions using that
+instance share its helper. On unload, stop it and reject pending requests.
+
+Use private, length-prefixed stdin and stdout pipes. Validate each
 reply against the current helper and request. Disable external validation
 and analysis. Ignore workspace rules. Apply [fixture trust](0012-disclosure.md)
 in GateGoblin only after a successful scan.
 
-Before serving requests, verify that the helper redacts a synthetic marker
-and preserves benign text exactly. If startup fails, keep protection active
-and block affected deliveries. Repeat the checks after every restart.
+On every start, verify that the helper redacts a synthetic marker and preserves
+benign text exactly. If launch or readiness fails, keep protection active and
+block affected deliveries. Retry startup with bounded backoff while the plugin
+is loaded. Initial startup and replacement use the same recovery loop.
 
 The plugin owns an in-memory queue bounded by request count and bytes.
 Process one scan at a time in arrival order. Reject excess requests without
 displacing waiting callers. Never persist the queue.
 
-1. If the helper exits, times out or returns an invalid reply, discard its
-   output and replace it. Keep waiting requests in order. Use bounded backoff
-   if the replacement cannot become ready.
-2. After the replacement passes readiness checks, retry the interrupted scan
-   once on the same input if the caller is still waiting. Keep the original
-   deadlines. Never retry a cancelled or timed-out request.
+1. If the helper exits, exceeds its attempt timeout or returns an invalid
+   reply, discard its output and replace it. Keep waiting requests in order.
+2. An attempt timeout ends only that attempt. After readiness checks pass,
+   retry the interrupted scan once on the same input if the request is still
+   pending. Cancellation or the caller's original deadline ends the request,
+   even during queuing, recovery or retry. Discard any late reply.
 3. If the retry fails, withhold that request. Resume the queue with a healthy
    helper. A finding is a successful scan and does not trigger a retry.
 
-Only the scan can retry. Once the plugin reports failure to a caller, that
-request is final. Recovery never releases unchecked content or repeats a tool
-or model call.
+Under [MADR 0005](0005-failures.md), recovery alone never permits delivery.
+A pending request requires a successful, validated scan. Once GateGoblin
+reports failure to the caller, the content stays withheld. Only the scan can
+retry. GateGoblin never repeats a tool or model call during recovery.
 
 ## Consequences
 
-Each active location consumes memory. A large scan or restart can delay other
+Each active instance consumes memory. A large scan or restart can delay other
 sessions. Measure queue wait separately and add parallelism only if observed
 delays justify it. The queue survives helper replacement, not plugin unload.
 
@@ -98,19 +105,24 @@ Require the following evidence before claiming support:
 
 - Remove every mandatory marker, preserve benign controls exactly and verify
   zero outbound scanner requests. Neither host observed proxy connections.
-  Linux tracing also found zero network calls. Direct macOS traffic remains
-  unverified. Test trusted fixtures beside unrelated findings.
-- In [#14][adapter], interrupt a scan with other callers waiting. Test one
-  crash, repeated crashes, malformed replies, failed readiness, cancellation,
-  timeout and overload. Require one outcome per caller, at most two attempts
-  per scan, ordered progress after recovery and zero duplicate tool or model
-  calls. Require zero deliveries after terminal failure, even if a late reply
-  arrives. The [evaluation client](../../tests/scanners/worker.ts) rejects
+  The [Linux trace](../../tests/scanners/cli.ts) observed no `connect`,
+  `sendto`, `sendmsg` or `sendmmsg` calls. Other system calls and direct
+  macOS traffic remain unverified. Test trusted fixtures beside unrelated
+  findings.
+- In [#14][adapter], restore a missing helper without reloading the plugin.
+  Interrupt a scan with other callers waiting. Test one crash, repeated
+  crashes, malformed replies, failed readiness, cancellation and overload.
+  Verify that an attempt timeout permits a retry before the caller's deadline
+  and that expiry prevents delivery. Require one outcome per caller, at most
+  two attempts per scan, ordered progress after recovery and zero duplicate
+  tool or model calls. Require zero deliveries after terminal failure, even if
+  a late reply arrives. The [evaluation client](../../tests/scanners/worker.ts) rejects
   overlapping requests and does not test queue recovery.
 - In [#20][packages], test both packages outside the checkout. In the
-  [installed host](0010-opencode-tests.md), verify sharing within a location,
-  isolation across locations, restart and unload. Measure bursts, sustained
-  memory use and aggregate memory across locations.
+  [installed host](0010-opencode-tests.md), verify that two sessions at one
+  location share a helper and a distinct location gets its own instance and
+  helper. Test restart and unload. Measure bursts, sustained memory use and
+  aggregate memory across instances.
 
 [detection]: https://github.com/nb-99/gategoblin/issues/7
 [comparison]: https://github.com/nb-99/gategoblin/pull/29
@@ -119,5 +131,7 @@ Require the following evidence before claiming support:
 [stable]: https://github.com/nb-99/gategoblin/issues/32
 [helper]: https://github.com/nb-99/gategoblin/issues/31
 [results]: https://github.com/nb-99/gategoblin/pull/33
+[scope]: https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/plugin.ts#L317
+[key]: https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/location-service-map.ts#L67-L76
 [adapter]: https://github.com/nb-99/gategoblin/issues/14
 [packages]: https://github.com/nb-99/gategoblin/issues/20

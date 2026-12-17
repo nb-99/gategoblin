@@ -37,14 +37,17 @@ estimates to guide the evaluation, not benchmark results.
 
 Use pinned Betterleaks V2 for staged additions and Git history. For runtime
 screening, evaluate Betterleaks V2 first, with Gitleaks as the comparison
-baseline. [MADR 0013](0013-betterleaks.md) records the subsequent runtime
-selection.
+baseline.
 
-Start with a CLI subprocess per scan. It lets us measure the cost of screening
-without first building a service or maintaining native bindings. Prefer
+Start the evaluation with a CLI subprocess per scan. This measures screening
+costs without first building a service or maintaining native bindings. Prefer
 maintained upstream detection and redaction features. Revisit the integration
 only if measurements show that process startup or execution overhead prevents
 us from meeting the request budget.
+
+The CLI missed the Linux budget. [MADR 0013](0013-betterleaks.md) replaces
+the per-scan CLI with a persistent helper for runtime screening. Repository
+checks still use the CLI.
 
 Run detection locally with external validation and analysis disabled. Use
 trusted deployment settings for runtime screening. Never inherit repository
