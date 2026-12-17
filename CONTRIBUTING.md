@@ -43,6 +43,13 @@ patches and commit messages reachable from `HEAD`, including merges. A later
 deletion does not clear an earlier finding. Both scans use Betterleaks V2
 with redacted reports and provider validation and analysis disabled.
 
+Run `bun test tests/screening-corpus.test.ts` in the development shell to
+validate the [screening corpus](tests/screening-corpus.ts) for [#3](https://github.com/nb-99/gategoblin/issues/3).
+The test checks labels and expected outputs against known synthetic values
+without running a scanner or plugin. When evaluating a scanner, normalize its
+replacement to `[REDACTED]` before calling `matchesExpected`. The comparison
+requires exact text for deliveries and no delivery for withheld actions.
+
 ## Prepare a release
 
 Use a commit SHA for an unreleased snapshot. For a versioned preview, use
