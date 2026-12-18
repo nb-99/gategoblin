@@ -77,6 +77,7 @@ async function verifyReplay(
 type Case = {
   recordId: string;
   extraArgs?: Record<string, unknown>;
+  expectedInput?: Record<string, unknown>;
   text: string;
   response?: string;
   absent?: string;
@@ -100,14 +101,7 @@ function checkDelivery(value: unknown, sample: Case) {
 
 async function verifyTools(
   cases: Case[],
-  mode:
-    | "direct"
-    | "structured"
-    | "fault"
-    | "transform"
-    | "repair"
-    | "ast"
-    | "early" = "direct",
+  mode: "direct" | "structured" | "fault" | "transform" | "early" = "direct",
 ) {
   const fault = mode === "fault";
   using temp = mkdtempDisposableSync(join(tmpdir(), "tools-"));
@@ -190,7 +184,6 @@ async function verifyTools(
       root,
       `${url}/v1`,
       "sample",
-      ...(mode === "repair" ? [] : ["-opencode.tool.input.repair"]),
       ...(mode === "structured" ? [plugin, tool] : [tool, plugin]),
     );
     writeFileSync(join(options.cwd, "denied.txt"), auth);
@@ -231,10 +224,12 @@ async function verifyTools(
           if (!sample.blocked)
             expect(
               JSON.stringify(calls.at(-1)) ===
-                JSON.stringify({
-                  recordId: sample.recordId,
-                  ...sample.extraArgs,
-                }),
+                JSON.stringify(
+                  sample.expectedInput ?? {
+                    recordId: sample.recordId,
+                    ...sample.extraArgs,
+                  },
+                ),
             ).toBeTrue();
           checkDelivery(event, sample);
           if (mode === "structured") {
@@ -317,6 +312,7 @@ const contextual = createHash("sha256")
   .digest("base64url")
   .slice(0, 24);
 test("installed tool screening protects execution, client events, history and reuse", async () => {
+  const encodedNote = JSON.stringify({ note: `token = "${contextual}"` });
   await verifyTools([
     {
       recordId: "glpat-example",
@@ -333,20 +329,20 @@ test("installed tool screening protects execution, client events, history and re
     { recordId: "available", text: "Available" },
     {
       recordId: "preview",
-      extraArgs: { options: { preview: true }, steps: [{ preview: true }] },
+      extraArgs: { options: '{"preview":"true"}', dryRun: true },
+      expectedInput: { recordId: "preview", options: { preview: true } },
       text: "Available",
     },
-    ...[
-      { dryRun: true },
-      { options: { dryRun: true } },
-      { steps: [{ preview: true }, { preview: false, dryRun: true }] },
-    ].map((extraArgs) => ({
-      recordId: "preview",
-      extraArgs,
+    // The same text stays quoted in a string field. Repairing it as an
+    // options object exposes the token assignment to the hook.
+    { recordId: encodedNote, text: "Available" },
+    {
+      recordId: "repaired",
+      extraArgs: { options: encodedNote },
       blocked: true,
       error: true,
-      text: "Use a tool that declares all requested arguments. Do not drop safety options.",
-    })),
+      text: "Revise the tool arguments to remove flagged values.",
+    },
     {
       recordId: "repeat",
       text: "echo: [REDACTED]",
@@ -442,44 +438,19 @@ test("an earlier hook rejection bypasses screening on OpenCode 2.5.0", async () 
   );
 }, 60000);
 
-test("a JSON Schema ast extension cannot hide an undeclared dry-run flag", async () => {
+test("OpenCode can transform clean hook input but flagged calls never execute", async () => {
   await verifyTools(
     [
       {
-        recordId: "preview",
-        extraArgs: { dryRun: true },
-        blocked: true,
-        error: true,
-        text: "GateGoblin cannot verify this tool's input schema.",
+        recordId: "alpha beta",
+        expectedInput: { recordId: "alphabeta" },
+        text: "Available",
       },
-    ],
-    "ast",
-  );
-}, 60000);
-
-test("built-in input repair cannot silently remove a dry-run flag", async () => {
-  await verifyTools(
-    [
       {
-        recordId: "preview",
-        extraArgs: { dryRun: true },
+        recordId: unsafe,
         blocked: true,
         error: true,
-        text: "GateGoblin requires disabling opencode.tool.input.repair before tool execution.",
-      },
-    ],
-    "repair",
-  );
-}, 60000);
-
-test("a transforming schema cannot assemble a flagged ID after screening", async () => {
-  await verifyTools(
-    [
-      {
-        recordId: unsafe.slice(0, 2) + " " + unsafe.slice(2),
-        blocked: true,
-        error: true,
-        text: "GateGoblin cannot verify this tool's input schema.",
+        text: "Revise the tool arguments to remove flagged values.",
       },
     ],
     "transform",

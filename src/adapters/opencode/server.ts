@@ -20,15 +20,7 @@ export default {
   async setup(ctx) {
     const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
     try {
-      // OpenCode publishes the plugin inventory only after setup completes.
-      await registerToolScreening(ctx.tool, scanner, async () => {
-        const { data } = await ctx.plugin.list();
-        return (
-          data.some(
-            (p) => p.id === "gategoblin" && p.state.status === "active",
-          ) && !data.some((p) => p.id === "opencode.tool.input.repair")
-        );
-      });
+      await registerToolScreening(ctx.tool, scanner);
       await ctx.session.hook("prompt", async ({ prompt, metadata }) => {
         // OpenCode stores the edited draft and resolves references after this hook.
         const files = prompt.files ?? [];

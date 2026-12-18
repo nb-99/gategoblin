@@ -86,7 +86,7 @@ async function exercise(mode: "baseline" | "disconnected" | "screened") {
       directory,
       provider.baseURL,
       screened ? `sample: ${syntheticMarkers[0]}` : result,
-      ...(screened ? ["-opencode.tool.input.repair", install(directory)] : []),
+      ...(screened ? [install(directory)] : []),
     );
     const session = await withServer(options, async (api) => {
       const session = await createSession(api);
@@ -135,7 +135,7 @@ test("OpenCode 2.5.0 delivers and stores the prompt and read result", async () =
   );
 }, 55000);
 
-test("the installed plugin admits the built-in read schema and screens file text", async () => {
+test("the installed plugin screens file text from the built-in read tool", async () => {
   await exercise("screened");
 }, 55000);
 

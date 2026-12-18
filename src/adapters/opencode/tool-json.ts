@@ -5,7 +5,7 @@ import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
 export const MAX_JSON_VALUES = 65_536;
 
 // Bound the copy before serialization. Check the decoded keys and strings as
-// well as their context, and release only the snapshot we actually checked.
+// well as their context. Terminal metadata uses the checked copy directly.
 export function jsonSnapshot<T>(input: T, budget = MAX_INPUT_BYTES) {
   const fields = new Set<string>();
   let remaining = budget;

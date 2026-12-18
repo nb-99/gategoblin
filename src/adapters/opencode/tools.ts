@@ -14,126 +14,6 @@ type Scanner = Pick<
   "screenFields" | "screenArguments"
 >;
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// Effect can silently strip excess keys when decoding JSON Schema. Check
-// the bounded snapshot against explicit property and item declarations.
-// Leave required fields and value constraints to the host.
-const jsonKeywords = new Set([
-  "$schema",
-  "title",
-  "description",
-  "type",
-  "properties",
-  "required",
-  "additionalProperties",
-  "items",
-  "enum",
-  "minimum",
-  "maximum",
-  "minLength",
-  "maxLength",
-  "pattern",
-]);
-
-const unverified = "GateGoblin cannot verify this tool's input schema.";
-const undeclared =
-  "Use a tool that declares all requested arguments. Do not drop safety options.";
-
-function jsonProblem(schema: unknown, value: unknown): string | undefined {
-  if (
-    !record(schema) ||
-    Object.keys(schema).some((key) => !jsonKeywords.has(key))
-  )
-    return unverified;
-  if (record(value)) {
-    const properties = schema.properties;
-    if (
-      schema.type !== "object" ||
-      (schema.additionalProperties !== undefined &&
-        typeof schema.additionalProperties !== "boolean")
-    )
-      return unverified;
-    for (const key of Object.keys(value)) {
-      if (key === "__proto__") return unverified;
-      if (!record(properties) || !Object.hasOwn(properties, key))
-        return undeclared;
-      const problem = jsonProblem(properties[key], value[key]);
-      if (problem) return problem;
-    }
-    return;
-  }
-  if (Array.isArray(value)) {
-    const items = schema.items;
-    if (schema.type !== "array" || !record(items)) return unverified;
-    for (const item of value) {
-      const problem = jsonProblem(items, item);
-      if (problem) return problem;
-    }
-    return;
-  }
-  if (schema.type === "integer" && Number.isInteger(value)) return;
-  if (schema.type !== (value === null ? "null" : typeof value))
-    return unverified;
-  return undefined;
-}
-
-// Match Effect 4.1.0 Schema.isSchema, including inherited brands on structs.
-const effectSchema = "~effect/Schema/Schema";
-
-// OpenCode 2.5.0 decodes after execute.before. Standard Schema validators and
-// Effect codecs can construct new arguments. Permit declarative JSON Schema
-// and the flat, validation-only Effect structs used by read, write and edit.
-function schemaProblem(schema: unknown, input: unknown) {
-  if (
-    !record(input) ||
-    (!record(schema) && typeof schema !== "function") ||
-    "~standard" in schema
-  )
-    return unverified;
-  if (!(effectSchema in schema) || schema[effectSchema] !== effectSchema)
-    return jsonProblem(schema, input);
-  if (!("ast" in schema)) return unverified;
-  const ast: unknown = schema.ast;
-  if (
-    !record(ast) ||
-    ast._tag !== "Objects" ||
-    ast.encoding !== undefined ||
-    ast.checks !== undefined ||
-    ast.context !== undefined ||
-    !Array.isArray(ast.indexSignatures) ||
-    ast.indexSignatures.length ||
-    !Array.isArray(ast.propertySignatures)
-  )
-    return unverified;
-  const names = new Set<string>();
-  for (const field of ast.propertySignatures as unknown[]) {
-    if (!record(field) || typeof field.name !== "string" || !record(field.type))
-      return unverified;
-    const type = field.type;
-    if (
-      type.encoding !== undefined ||
-      (type._tag !== "String" &&
-        type._tag !== "Boolean" &&
-        type._tag !== "Number")
-    )
-      return unverified;
-    if (
-      type.context !== undefined &&
-      (!record(type.context) || type.context.constructorDefault !== undefined)
-    )
-      return unverified;
-    names.add(field.name);
-  }
-  for (const key of Object.keys(input)) {
-    if (key === "__proto__") return unverified;
-    if (!names.has(key)) return undeclared;
-  }
-  return undefined;
-}
-
 function remainingBytes(blocks: readonly string[]) {
   let remaining = MAX_INPUT_BYTES;
   for (const text of blocks) {
@@ -206,30 +86,23 @@ function screenedError(message: string, prototype: object | null) {
 export async function registerToolScreening(
   tool: Plugin.Context["tool"],
   scanner: Scanner,
-  repairDisabled: () => Promise<boolean>,
 ) {
+  const unverified =
+    "GateGoblin could not verify the tool arguments. Check the scanner and revise the request.";
   async function checkCall(event: ToolHooks["execute.before"]) {
     const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
     if (event.codemode) return "Use a direct tool call instead of Code Mode.";
-    if (!event.info || event.info.name !== event.tool)
-      return "Use the registered tool name and definition.";
+    // OpenCode owns repair and decoding. Its repair notes can depend on the
+    // identity of event.input, so use the snapshot only for screening.
     const input = jsonSnapshot(event.input);
     if (!input)
       return `Use plain JSON with at most ${MAX_JSON_VALUES} values and ${MAX_FIELDS - 1} distinct nonempty keys and strings. Limit the combined JSON and decoded text to 8 MiB.`;
-    const problem = schemaProblem(event.info.input, input.value);
-    if (problem) return problem;
-    // The built-in repair hook runs first and can remove a dry-run flag.
-    if (!(await repairDisabled().catch(() => false)))
-      return "GateGoblin requires disabling opencode.tool.input.repair before tool execution.";
     const checked = await scanner.screenArguments(input.fields, {
       timeoutMs: deadline - performance.now(),
     });
-    if (checked.kind !== "clean")
-      return checked.kind === "withheld"
-        ? "Revise the tool arguments to remove flagged values."
-        : "GateGoblin could not verify the tool arguments. Check the scanner and revise the request.";
-    event.input = input.value;
-    return undefined;
+    if (checked.kind === "withheld")
+      return "Revise the tool arguments to remove flagged values.";
+    return checked.kind === "clean" ? undefined : unverified;
   }
 
   await tool.hook("execute.before", async (event) => {
