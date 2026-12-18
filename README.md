@@ -10,9 +10,10 @@ at `execute.before` and screens terminal text results and errors that reach
 `execute.after`. OpenCode owns argument repair and validation. Values created
 after the first hook are outside the input check. Malformed or incomplete
 tool arguments can appear in parser errors that bypass both hooks.
-Slash commands such as `/goal`, Code Mode, live tool progress, errors from
-earlier tool hooks and final model requests remain unprotected. OpenCode can
-resend the original name and arguments of a blocked call.
+Slash commands such as `/goal`, Code Mode, live tool progress, permission
+previews, errors from earlier tool hooks and final model requests remain
+unprotected. OpenCode can resend the original name and arguments of a blocked
+call.
 There is no release yet.
 
 ## Two planned jobs for one goblin
