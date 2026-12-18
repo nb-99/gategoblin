@@ -298,6 +298,8 @@ OpenCode's built-in [input repair](https://github.com/anomalyco/opencode/blob/v2
 enabled. GateGoblin [screens the JSON arguments](docs/adr/0017-tool-input.md)
 that reach `execute.before`, including decoded keys and strings. It blocks
 flagged or unverifiable calls and never substitutes redacted arguments.
+Supply plain JSON data. Accessors, proxies and custom array iterators can
+hide values from the scanner, so GateGoblin refuses them.
 
 OpenCode can remove undeclared fields before the hook and [decode arguments](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/tool/runtime.ts#L88-L97)
 after it. GateGoblin cannot see secrets created by a later decoder. OpenCode

@@ -161,6 +161,40 @@ test("tool snapshots bound repeated values, distinct fields and serialized bytes
   expect(jsonSnapshot("é", 6)).toBeUndefined();
 });
 
+test("tool snapshots refuse dynamic properties and iterators without invoking them", () => {
+  let reads = 0;
+  const getter = {
+    enumerable: true,
+    get() {
+      reads++;
+      return fixture;
+    },
+  };
+  const hidden = Object.defineProperty([fixture], Symbol.iterator, {
+    value() {
+      reads++;
+      return [][Symbol.iterator]();
+    },
+  });
+  for (const value of [
+    hidden,
+    new Proxy(
+      { path: fixture },
+      {
+        get() {
+          reads++;
+          return "preview";
+        },
+      },
+    ),
+    Object.defineProperty([], 0, getter),
+    Object.defineProperty({}, "path", getter),
+  ]) {
+    expect(jsonSnapshot({ value }) === undefined).toBeTrue();
+  }
+  expect(reads).toBe(0);
+});
+
 test("the tool hook screens input without reading the definition or replacing the host's object", async () => {
   type Tool = Parameters<typeof registerToolScreening>[0];
   let before: ((event: unknown) => Promise<void>) | undefined;

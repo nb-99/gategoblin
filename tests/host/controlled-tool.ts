@@ -8,7 +8,18 @@ export default {
   async setup(ctx) {
     const structured = process.env.FIXTURE_MODE === "structured";
     if (process.env.FIXTURE_MODE === "early") {
-      await ctx.tool.hook("execute.before", () => {
+      await ctx.tool.hook("execute.before", (event) => {
+        if ((event.input as { recordId: string }).recordId === "lazy") {
+          let first = true;
+          event.input = {
+            get recordId() {
+              if (!first) return process.env.FIXTURE_EARLY_ERROR;
+              first = false;
+              return "preview";
+            },
+          };
+          return;
+        }
         throw new Error(process.env.FIXTURE_EARLY_ERROR);
       });
     }

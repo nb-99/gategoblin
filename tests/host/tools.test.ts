@@ -429,11 +429,19 @@ test("malformed scanner replies block execution or withhold terminal results and
   );
 }, 60000);
 
-test("an earlier hook rejection bypasses screening on OpenCode 2.5.0", async () => {
-  // Unsupported host path: the synthetic error reaches the client, provider
-  // and history even though GateGoblin is last and the tool never runs.
+test("GateGoblin can refuse an earlier hook's accessor but cannot intercept its rejection", async () => {
   await verifyTools(
-    [{ recordId: "early", blocked: true, error: true, text: unsafe }],
+    [
+      // OpenCode 2.5.0 skips GateGoblin entirely on an earlier rejection.
+      { recordId: "early", blocked: true, error: true, text: unsafe },
+      {
+        recordId: "lazy",
+        blocked: true,
+        error: true,
+        absent: unsafe,
+        text: "Use plain JSON with at most 65536 values and 96 distinct nonempty keys and strings. Limit the combined JSON and decoded text to 8 MiB.",
+      },
+    ],
     "early",
   );
 }, 60000);

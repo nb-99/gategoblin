@@ -1,8 +1,17 @@
+import { isProxy } from "node:util/types";
 import { MAX_FIELDS } from "../scanner/service.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
 
 // Repeated keys and numeric arrays can fit millions of values in 8 MiB.
 export const MAX_JSON_VALUES = 65_536;
+
+// A getter can return different text to the scanner and to the host decoder.
+function dataValue(container: object, key: string | number): unknown {
+  const property = Object.getOwnPropertyDescriptor(container, key);
+  if (!property?.enumerable || !Object.hasOwn(property, "value"))
+    throw new Error("Expected a JSON data property");
+  return property.value;
+}
 
 // Bound the copy before serialization. Check the decoded keys and strings as
 // well as their context. Terminal metadata uses the checked copy directly.
@@ -31,21 +40,28 @@ export function jsonSnapshot<T>(input: T, budget = MAX_INPUT_BYTES) {
     remaining -= depth;
     if (remaining < 0) throw new Error("Oversized JSON");
     if (typeof value === "string") field(value);
+    else if (isProxy(value)) throw new Error("Expected plain JSON");
     else if (Array.isArray(value)) {
       if (value.length > values) throw new Error("Oversized array");
+      // Only the indices and length belong to a plain array. Never follow
+      // a custom iterator, which can omit elements the host reads by index.
+      if (
+        Object.getPrototypeOf(value) !== Array.prototype ||
+        Reflect.ownKeys(value).length !== value.length + 1
+      )
+        throw new Error("Expected a plain array");
       const items: unknown[] = [];
-      for (const item of value) items.push(copy(item, depth + 1));
+      for (let i = 0; i < value.length; i++)
+        items.push(copy(dataValue(value, i), depth + 1));
       return items;
     } else if (value !== null && typeof value === "object") {
       if (Object.getPrototypeOf(value) !== Object.prototype)
         throw new Error("Expected plain JSON");
       const entries: [string, unknown][] = [];
-      for (const key of Object.keys(value)) {
+      for (const key of Reflect.ownKeys(value)) {
+        if (typeof key !== "string") throw new Error("Expected a JSON key");
         field(key);
-        entries.push([
-          key,
-          copy((value as Record<string, unknown>)[key], depth + 1),
-        ]);
+        entries.push([key, copy(dataValue(value, key), depth + 1)]);
       }
       return Object.fromEntries(entries);
     } else if (
