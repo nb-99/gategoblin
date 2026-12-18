@@ -434,7 +434,41 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
         input: `token = "${rawToken}"`,
         note,
       });
+      const distinct = rawRepeat(`\ncontrol ${rawToken.slice(1)}`);
+      expect(
+        (await deliver(distinct)) ===
+          JSON.stringify(distinct).replace(rawToken, "[REDACTED]"),
+      ).toBeTrue();
+      for (const position of [0, 1, 2]) {
+        const replay = (first: string, second: string) => {
+          const input: unknown[] = [
+            message(first, true),
+            message(second, false),
+          ];
+          input.splice(position, 0, summary(position === 1 ? "" : "control: "));
+          return { input };
+        };
+        if (
+          (await deliver(replay(fixture.slice(0, 12), fixture.slice(12)))) !==
+          JSON.stringify(replay("[REDACTED]", "[REDACTED]"))
+        )
+          wrong.push(`summary at ${position}`);
+      }
+      const transcript = (text: string) =>
+        JSON.stringify({
+          messages: [
+            message(text.slice(0, 12), true),
+            message(text.slice(12), true),
+          ],
+        });
+      const escapeText = (source: string) =>
+        JSON.stringify(source).slice(1, -1);
+      const clean = scalar(escapeText(transcript("ordinary reply")));
+      expect((await deliver(clean)) === JSON.stringify(clean)).toBeTrue();
       const blocked = {
+        serialized: rawRepeat(hidden),
+        escapedTranscript: scalar(escapeText(transcript(fixture))),
+        twiceEscaped: scalar(escapeText(escapeText(transcript(fixture)))),
         reasoningPair: {
           input: [summary(fixture.slice(0, 12)), summary(fixture.slice(12))],
         },
@@ -450,14 +484,7 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
           input: `password = "${83492576123049}"`,
           note: `{"n":${83492576123049}e30}`,
         },
-        transcript: scalar(
-          JSON.stringify({
-            messages: [
-              message(fixture.slice(0, 12), true),
-              message(fixture.slice(12), true),
-            ],
-          }),
-        ),
+        transcript: scalar(transcript(fixture)),
         decodedOnly: call(
           incomplete.replace(
             token,
@@ -1057,6 +1084,17 @@ test("only exact verified findings survive, including beside adjacent and repeat
     expect((await scanner.screen("action", [fixture, " ", other])).kind).toBe(
       "withheld",
     );
+    const request = await scanner.screenRequestFields([
+      fixture,
+      other,
+      lookalike,
+    ]);
+    expect(
+      request.kind === "redacted" && request.excludesFindings?.(fixture),
+    ).toBeTrue();
+    expect(
+      request.kind === "redacted" && request.excludesFindings?.(other),
+    ).toBeFalse();
     const pending = scanner.screen("content", [fixture]);
     verified.delete("A");
     expect((await pending).kind).toBe("redacted");
