@@ -1,7 +1,11 @@
 import type { Plugin } from "@opencode/plugin";
 import { fileURLToPath } from "node:url";
 import { createDiagnostics } from "../../diagnostics.ts";
-import { createScanner, DEFAULT_TIMEOUT_MS } from "../scanner/service.ts";
+import {
+  createScanner,
+  DEFAULT_TIMEOUT_MS,
+  MAX_ATTACHMENTS,
+} from "../scanner/service.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
 import { inlineText } from "./attachment.ts";
 
@@ -22,11 +26,11 @@ export default {
           (metadata && Object.keys(metadata).length) ||
           prompt.agents?.length ||
           prompt.skills?.length ||
-          files.length > 32 ||
+          files.length > MAX_ATTACHMENTS ||
           files.some((file) => file.mention || file.source?.type === "uri")
         )
           throw new Error(
-            "GateGoblin accepts plain prompts with up to 32 inline text files. Remove metadata, mentions and skills.",
+            `GateGoblin accepts plain prompts with up to ${MAX_ATTACHMENTS} inline text files. Remove metadata, mentions and skills.`,
           );
 
         // All fields share one admission budget, including time spent in the queue.
