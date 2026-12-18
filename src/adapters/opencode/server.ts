@@ -1,14 +1,13 @@
 import type { Plugin } from "@opencode/plugin";
 import { fileURLToPath } from "node:url";
 import { createDiagnostics } from "../../diagnostics.ts";
-import {
-  createScanner,
-  DEFAULT_TIMEOUT_MS,
-  MAX_ATTACHMENTS,
-} from "../scanner/service.ts";
+import { createScanner, DEFAULT_TIMEOUT_MS } from "../scanner/service.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
 import { inlineText } from "./attachment.ts";
 import { registerToolScreening } from "./tools.ts";
+
+// One prompt plus a name, description and body per file gives at most 97 fields.
+const MAX_ATTACHMENTS = 32;
 
 // Resolve the matched helper from the installation, never from project options.
 const binary = fileURLToPath(

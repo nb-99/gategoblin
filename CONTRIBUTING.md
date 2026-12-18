@@ -200,6 +200,16 @@ Pass `createDiagnostics()` as the scanner's `diagnostics` sink. Its `summary()`
 counts completed scans taking at most 5 ms and the subset delayed at least
 25 ms by one earlier request. The default keeps 1,024 records in memory.
 
+Read `fieldsScanned` in `snapshot()` for the number of nonempty fields the
+helper finished checking per request. A retry counts each field only once.
+The final combined check adds no fields. A single delivery counts as one
+regardless of its chunk count. A request that never ran reports zero.
+Rejections before scanner submission have no timing record.
+
+Both memory and SQLite summaries report `totalFieldsScanned`, `maxFieldsScanned`
+and `fieldCountSamples`. Older SQLite records have no field count and do not
+contribute to those metrics. The records contain no field names or values.
+
 To opt in, pass `createSqliteHistoryStore({ enabled: true, trustedRoot,
 checkoutRoot, path })` as the sink's `history`. Supply a distinct database
 path per instance under a private, deployment-owned directory outside the
@@ -271,6 +281,7 @@ GateGoblin blocks the submission if a finding crosses a field boundary or
 the combined scan fails to reproduce any individual finding exactly.
 
 Submit up to 32 inline `data:text/plain` files as UTF-8 without binary controls.
+The prompt and up to three fields per file use at most 97 fields.
 Use percent encoding or canonical base64. The optional `;charset=utf-8`
 precedes `;base64`. All fields share 15 seconds and an 8 MiB limit, including
 one newline byte between decoded fields for the combined scan.
@@ -341,7 +352,10 @@ to identify `permission.rejected`. GateGoblin preserves that classification
 on a fresh error without copying the original feedback, rules or resources.
 Recheck denial and correction handling on host upgrades.
 
-Each hook allows 15 seconds, 97 fields and 8 MiB including newline separators.
+Each tool hook allows 15 seconds, 512 fields and 8 MiB including newline
+separators. A default `grep` with 100 matches can use over 300 fields for
+distinct paths, lines and matched strings. The installed test checks both
+`glob` and `grep` at their default limits, including a marked search result.
 Multiple blocks count individually and again as one concatenated field. JSON
 counts the indented serialization and each distinct nonempty key and string value.
 GateGoblin limits each JSON snapshot to 65,536 values, including containers.

@@ -153,7 +153,7 @@ test("tool snapshots preserve nested JSON and distinguish literal escapes from l
 test("tool snapshots bound repeated values, distinct fields and serialized bytes", () => {
   expect(jsonSnapshot(Array(65_536).fill(0))).toBeUndefined();
   expect(jsonSnapshot({ when: new Date() })).toBeUndefined();
-  const ids = Array.from({ length: 96 }, (_, i) => `id-${i}`);
+  const ids = Array.from({ length: 511 }, (_, i) => `id-${i}`);
   expect(jsonSnapshot([...ids, "", ids[0]])).toBeDefined();
   expect(jsonSnapshot([...ids, "extra"])).toBeUndefined();
   // The quoted value consumes four bytes; LF and decoded text consume three.
@@ -279,6 +279,37 @@ test("large multiline tool arguments survive one scan attempt without losing con
     await scanner.close();
   }
 }, 30000);
+
+test("a full tool batch screens the last field and reports the actual work", async () => {
+  const diagnostics = createDiagnostics();
+  const scanner = createScanner({ binary, diagnostics });
+  try {
+    const values = Array.from({ length: 510 }, (_, i) => `path-${i}.txt`);
+    const input = jsonSnapshot([...values, fixture])!;
+    expect((await scanner.screenArguments(input.fields)).kind).toBe("withheld");
+    const result = await screenBlocks(
+      scanner,
+      ["detail"],
+      [...values, fixture],
+    );
+    expect(result).toEqual({ kind: "redacted", fields: ["detail"] });
+    expect(
+      (await screenBlocks(scanner, ["detail"], [...values, fixture, "extra"]))
+        .kind,
+    ).toBe("failed");
+    await scanner.screenFields(["single"]);
+    await scanner.screen("content", ["one", " delivery"]);
+    expect(diagnostics.snapshot().map((r) => r.fieldsScanned)).toEqual([
+      512, 512, 1, 1,
+    ]);
+    expect(diagnostics.summary()).toMatchObject({
+      totalFieldsScanned: 1026,
+      maxFieldsScanned: 512,
+    });
+  } finally {
+    await scanner.close();
+  }
+});
 
 test("tool blocks protect every marker split and both ways clients join text", async () => {
   const scanner = createScanner({ binary, diagnostics: createDiagnostics() });

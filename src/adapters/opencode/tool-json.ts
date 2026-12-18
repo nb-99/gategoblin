@@ -1,5 +1,5 @@
 import { isProxy } from "node:util/types";
-import { MAX_FIELDS } from "../scanner/service.ts";
+import { MAX_FIELDS } from "../../protection/screen.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
 
 // Repeated keys and numeric arrays can fit millions of values in 8 MiB.

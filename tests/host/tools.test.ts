@@ -306,6 +306,66 @@ async function verifyTools(
   }
 }
 
+test("default glob and grep results reach the provider with all 100 files screened", async () => {
+  using temp = mkdtempDisposableSync(join(tmpdir(), "search-"));
+  const root = realpathSync(temp.path);
+  const plugin = install(root);
+  const files = Array.from({ length: 100 }, (_, i) => `record-${i}.txt`);
+  const requests: unknown[] = [];
+  let call: Parameters<typeof completion>[0];
+  const provider = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      requests.push(await request.json());
+      return completion(requests.length === 1 ? call : undefined);
+    },
+  });
+  try {
+    const options = project(
+      root,
+      `http://127.0.0.1:${provider.port}/v1`,
+      "sample",
+      plugin,
+    );
+    for (const [i, file] of files.entries())
+      writeFileSync(join(options.cwd, file), `number ${i}\n`);
+    await withServer(options, async (api) => {
+      for (const [name, marked] of [
+        ["glob", false],
+        ["grep", false],
+        ["grep", true],
+      ] as const) {
+        if (marked)
+          writeFileSync(join(options.cwd, files[99]!), `number 99: ${auth}\n`);
+        const pattern = name === "glob" ? "record-*.txt" : "number .+";
+        call = { name, id: `search_${name}`, input: { pattern } };
+        requests.length = 0;
+        const session = await createSession(api);
+        await api(`${session}/prompt`, { text: "Run the search." });
+        await api(`experimental/${session}/wait`, {});
+        expect(JSON.stringify(requests).includes(auth)).toBeFalse();
+        const next = requests[1];
+        if (!record(next) || !Array.isArray(next.messages))
+          throw new Error("Missing search follow-up");
+        const reply: unknown = next.messages.find(
+          (m: unknown) => record(m) && m.role === "tool",
+        );
+        if (!record(reply) || typeof reply.content !== "string")
+          throw new Error("Missing search response");
+        const text = reply.content;
+        expect(files.every((file) => text.includes(file))).toBeTrue();
+        if (name === "grep")
+          expect(
+            text.includes(marked ? "number 99: [REDACTED]" : "number 99"),
+          ).toBeTrue();
+      }
+    });
+  } finally {
+    await provider.stop(true);
+  }
+}, 60000);
+
 // Quoting in the JSON representation hides this contextual match.
 const contextual = createHash("sha256")
   .update("example-16")
@@ -444,7 +504,7 @@ test("GateGoblin can refuse an earlier hook's accessor but cannot intercept its 
         blocked: true,
         error: true,
         absent: unsafe,
-        text: "Use plain JSON with at most 65536 values and 96 distinct nonempty keys and strings. Limit the combined JSON and decoded text to 8 MiB.",
+        text: "Use plain JSON with at most 65536 values and 511 distinct nonempty keys and strings. Limit the combined JSON and decoded text to 8 MiB.",
       },
     ],
     "early",

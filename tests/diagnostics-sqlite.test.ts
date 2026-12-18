@@ -35,6 +35,7 @@ const makeTiming = (overrides?: Partial<ScanTiming>): ScanTiming => ({
   recoveryMs: 0,
   largestBlockerMs: 2,
   attempts: 1,
+  fieldsScanned: overrides?.attempts === 0 ? 0 : 1,
   outcome: "clean",
   ...overrides,
 });
@@ -257,6 +258,47 @@ test("pruning clears evicted and expired outcomes from active SQLite files", asy
   });
 });
 
+test("history upgrades preserve old timings without inventing field counts", async () => {
+  await withTempDir(async (trustedRoot) => {
+    const path = join(trustedRoot, "legacy.sqlite");
+    {
+      using prior = new Database(path);
+      prior.run(`CREATE TABLE scan_timing (
+        id INTEGER PRIMARY KEY, queue_ms REAL, scan_ms REAL, recovery_ms REAL,
+        largest_blocker_ms REAL, attempts INTEGER, outcome TEXT, recorded_at_ms INTEGER
+      ); INSERT INTO scan_timing VALUES(1,0,2,0,0,1,'clean',1000);`);
+    }
+    const now = () => 1001;
+    const history = createSqliteHistoryStore({
+      enabled: true,
+      trustedRoot,
+      path,
+      checkoutRoot: process.cwd(),
+      now,
+    });
+    try {
+      createDiagnostics({ history, now }).record(
+        makeTiming({ fieldsScanned: 316 }),
+      );
+      expect(await history.summary()).toMatchObject({
+        total: 2,
+        completed: 2,
+        fieldCountSamples: 1,
+        totalFieldsScanned: 316,
+        maxFieldsScanned: 316,
+      });
+      using reader = new Database(path, { readonly: true });
+      expect(
+        reader
+          .query("SELECT fields_scanned FROM scan_timing ORDER BY id")
+          .values(),
+      ).toEqual([[null], [316]]);
+    } finally {
+      await history.close();
+    }
+  });
+});
+
 test("persists allowlisted records across reopen, summarizes in SQLite and enforces count and age limits", async () => {
   await withTempDir(async (dir) => {
     const dbPath = join(dir, "history.sqlite");
@@ -283,6 +325,7 @@ test("persists allowlisted records across reopen, summarizes in SQLite and enfor
         scanMs: 2,
         queueMs: 30,
         largestBlockerMs: 30,
+        fieldsScanned: 217,
         outcome: "redacted",
       }),
     );
@@ -325,6 +368,9 @@ test("persists allowlisted records across reopen, summarizes in SQLite and enfor
       completed: 2,
       incomplete: 1,
       neverRan: 1,
+      fieldCountSamples: 3,
+      totalFieldsScanned: 218,
+      maxFieldsScanned: 217,
       fastCompleted: 2,
       fastBlockedBySingle: 1,
       fastBlockedBySingleRatio: 0.5,
@@ -339,6 +385,9 @@ test("persists allowlisted records across reopen, summarizes in SQLite and enfor
       completed: 0,
       incomplete: 1,
       neverRan: 1,
+      fieldCountSamples: 1,
+      totalFieldsScanned: 0,
+      maxFieldsScanned: 0,
       fastCompleted: 0,
       fastBlockedBySingle: 0,
       fastBlockedBySingleRatio: null,

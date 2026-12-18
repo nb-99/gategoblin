@@ -52,12 +52,30 @@ function init(req: Extract<WorkerRequest, { type: "init" }>): void {
     PRAGMA synchronous=NORMAL;
     CREATE TABLE IF NOT EXISTS scan_timing (
       id INTEGER PRIMARY KEY, queue_ms REAL, scan_ms REAL, recovery_ms REAL,
-      largest_blocker_ms REAL, attempts INTEGER, outcome TEXT, recorded_at_ms INTEGER
+      largest_blocker_ms REAL, attempts INTEGER, outcome TEXT, recorded_at_ms INTEGER,
+      fields_scanned INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_scan_timing_ts ON scan_timing(recorded_at_ms);
   `);
+  // Older rows have no measurement. Leave them NULL so they do not count
+  // as requests that scanned zero fields.
+  const database = db;
+  database
+    .transaction(() => {
+      if (
+        !database
+          .query(
+            "SELECT 1 FROM pragma_table_info('scan_timing') WHERE name='fields_scanned'",
+          )
+          .get()
+      )
+        database.run(
+          "ALTER TABLE scan_timing ADD COLUMN fields_scanned INTEGER",
+        );
+    })
+    .immediate();
   const insert = db.prepare(
-    "INSERT INTO scan_timing(queue_ms,scan_ms,recovery_ms,largest_blocker_ms,attempts,outcome,recorded_at_ms) VALUES(?,?,?,?,?,?,?);",
+    "INSERT INTO scan_timing(queue_ms,scan_ms,recovery_ms,largest_blocker_ms,attempts,outcome,recorded_at_ms,fields_scanned) VALUES(?,?,?,?,?,?,?,?);",
   );
   const version = db.prepare<{ data_version: number }, []>(
     "PRAGMA data_version",
@@ -75,6 +93,9 @@ function init(req: Extract<WorkerRequest, { type: "init" }>): void {
   const fast = `${done} AND scan_ms<=5`;
   summaryStmt = db.prepare<Record<string, number>, [number]>(
     `SELECT COUNT(*) total,
+       COUNT(fields_scanned) fieldCountSamples,
+       SUM(fields_scanned) totalFieldsScanned,
+       MAX(fields_scanned) maxFieldsScanned,
        COUNT(*) FILTER (WHERE ${done}) completed,
        COUNT(*) FILTER (WHERE attempts = 0) neverRan,
        COUNT(*) FILTER (WHERE ${fast}) fastCompleted,
@@ -102,6 +123,7 @@ function init(req: Extract<WorkerRequest, { type: "init" }>): void {
             v.attempts,
             v.outcome,
             Math.trunc(recordedAtMs),
+            v.fieldsScanned,
           ).changes;
         }
       }
@@ -142,6 +164,9 @@ worker.onmessage = ({ data: req }: MessageEvent<WorkerRequest>) => {
           completed,
           incomplete: total - completed,
           neverRan: r.neverRan ?? 0,
+          fieldCountSamples: r.fieldCountSamples ?? 0,
+          totalFieldsScanned: r.totalFieldsScanned ?? 0,
+          maxFieldsScanned: r.maxFieldsScanned ?? 0,
           fastCompleted,
           fastBlockedBySingle,
           fastBlockedBySingleRatio: fastCompleted
