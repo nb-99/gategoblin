@@ -309,7 +309,41 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
       };
       expect((await deliver(tools)) === JSON.stringify(tools)).toBeTrue();
       const duplicate = `{"note":"${escaped}","n\\u006fte":"control"}`;
+      const incomplete = JSON.stringify({ note: `token = "${token}"` }).slice(
+        0,
+        -2,
+      );
+      const excerpt = `Input excerpt (first ${incomplete.length} of 2500 characters):\n${incomplete}\n[truncated]`;
+      const benign = call(
+        JSON.stringify({ [JSON.stringify("field")]: 'quoted "text"' }).slice(
+          0,
+          -1,
+        ),
+      );
+      expect((await deliver(benign)) === JSON.stringify(benign)).toBeTrue();
       const blocked = {
+        key: call(JSON.stringify({ [assignment]: "example" })),
+        summary: {
+          input: [
+            {
+              ...reasoning,
+              summary: [fixture.slice(0, 12), fixture.slice(12)].map(
+                (text) => ({ type: "summary_text", text }),
+              ),
+            },
+          ],
+        },
+        incomplete: call(incomplete),
+        excerpt: scalar(excerpt),
+        outputExcerpt: {
+          input: [
+            {
+              type: "function_call_output",
+              call_id: "call_1",
+              output: [{ type: "input_text", text: excerpt }],
+            },
+          ],
+        },
         identifier: {
           ...metadata(fixture),
           input: [
