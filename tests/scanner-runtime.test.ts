@@ -181,6 +181,7 @@ test("only direct calls with an unchanged, validation-only schema reach executio
       return {
         name: "read",
         input: {
+          "~effect/Schema/Schema": "~effect/Schema/Schema",
           ast: {
             _tag: "Objects",
             indexSignatures: [],
@@ -224,9 +225,14 @@ test("only direct calls with an unchanged, validation-only schema reach executio
       },
       { info: definition({ encoding: [{ transformation: {} }] }) },
       { info: definition({ context: { constructorDefault: {} } }) },
-      { codemode: true },
-      { tool: "write" },
-      { info: undefined },
+      {
+        info: {
+          name: "read",
+          get input() {
+            throw new Error(fixture);
+          },
+        },
+      },
     ]) {
       const failure = await call({ ...direct, ...change }).catch(
         (error: unknown) => error,
@@ -235,6 +241,22 @@ test("only direct calls with an unchanged, validation-only schema reach executio
         failure instanceof Error &&
           failure.message ===
             "GateGoblin cannot verify this tool's input schema.",
+      ).toBeTrue();
+    }
+    for (const [change, message] of [
+      [{ codemode: true }, "Use a direct tool call instead of Code Mode."],
+      [{ tool: "write" }, "Use the registered tool name and definition."],
+      [{ info: undefined }, "Use the registered tool name and definition."],
+      [
+        { input: { path: "sample.txt", dryRun: true } },
+        "Use a tool that declares all requested arguments. Do not drop safety options.",
+      ],
+    ] as const) {
+      const failure = await call({ ...direct, ...change }).catch(
+        (error: unknown) => error,
+      );
+      expect(
+        failure instanceof Error && failure.message === message,
       ).toBeTrue();
     }
     expect(executions).toBe(0);

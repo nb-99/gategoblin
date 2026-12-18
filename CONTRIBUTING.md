@@ -296,8 +296,15 @@ On OpenCode 2.5.0, use direct local tools with JSON arguments, terminal text
 results and no live progress. Add `"-opencode.tool.input.repair"` to `plugins`
 and list GateGoblin last. The built-in [repair hook](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/plugin/tool-input-repair.ts)
 can remove arguments before GateGoblin sees them. GateGoblin blocks tool
-execution if it cannot verify that repair is disabled. The
-[installed test](tests/host/tools.test.ts) for [#17](https://github.com/nb-99/gategoblin/issues/17)
+execution if it cannot verify that repair is disabled.
+
+Disable other plugins whose tool hooks can throw or reject with unscreened
+text. If an earlier `execute.before` hook rejects, OpenCode skips the remaining
+hooks and `execute.after`. Even with GateGoblin last, the error can reach the
+client, history and the next model request. GateGoblin cannot enforce this
+restriction.
+
+The [installed test](tests/host/tools.test.ts) for [#17](https://github.com/nb-99/gategoblin/issues/17)
 captures calls to a loopback service with synthetic authentication. It checks
 the client event stream, history after restart and the next HTTP model request
 separately. It also replays a minimized fast-check failure locally using the

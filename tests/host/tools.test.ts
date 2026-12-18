@@ -100,7 +100,14 @@ function checkDelivery(value: unknown, sample: Case) {
 
 async function verifyTools(
   cases: Case[],
-  mode: "direct" | "structured" | "fault" | "transform" | "repair" = "direct",
+  mode:
+    | "direct"
+    | "structured"
+    | "fault"
+    | "transform"
+    | "repair"
+    | "ast"
+    | "early" = "direct",
 ) {
   const fault = mode === "fault";
   using temp = mkdtempDisposableSync(join(tmpdir(), "tools-"));
@@ -192,6 +199,7 @@ async function verifyTools(
       FIXTURE_MODE: mode,
       FIXTURE_ENDPOINT: `${url}/lookup`,
       FIXTURE_AUTH: auth,
+      ...(mode === "early" && { FIXTURE_EARLY_ERROR: unsafe }),
     });
     const sessions = await withServer(options, async (api, _, events) => {
       const stream = toolEvents(await events());
@@ -337,7 +345,7 @@ test("installed tool screening protects execution, client events, history and re
       extraArgs,
       blocked: true,
       error: true,
-      text: "GateGoblin cannot verify this tool's input schema.",
+      text: "Use a tool that declares all requested arguments. Do not drop safety options.",
     })),
     {
       recordId: "repeat",
@@ -422,6 +430,30 @@ test("malformed scanner replies block execution or withhold terminal results and
       },
     ],
     "fault",
+  );
+}, 60000);
+
+test("an earlier hook rejection bypasses screening on OpenCode 2.5.0", async () => {
+  // Unsupported host path: the synthetic error reaches the client, provider
+  // and history even though GateGoblin is last and the tool never runs.
+  await verifyTools(
+    [{ recordId: "early", blocked: true, error: true, text: unsafe }],
+    "early",
+  );
+}, 60000);
+
+test("a JSON Schema ast extension cannot hide an undeclared dry-run flag", async () => {
+  await verifyTools(
+    [
+      {
+        recordId: "preview",
+        extraArgs: { dryRun: true },
+        blocked: true,
+        error: true,
+        text: "GateGoblin cannot verify this tool's input schema.",
+      },
+    ],
+    "ast",
   );
 }, 60000);
 

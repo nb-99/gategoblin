@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin";
+import type { ToolHooks } from "@opencode/plugin/promise/tool";
 import type { FieldDecision } from "../scanner/findings.ts";
 import {
   type createScanner,
@@ -37,12 +38,16 @@ const jsonKeywords = new Set([
   "pattern",
 ]);
 
-function preservesJson(schema: unknown, value: unknown): boolean {
+const unverified = "GateGoblin cannot verify this tool's input schema.";
+const undeclared =
+  "Use a tool that declares all requested arguments. Do not drop safety options.";
+
+function jsonProblem(schema: unknown, value: unknown): string | undefined {
   if (
     !record(schema) ||
     Object.keys(schema).some((key) => !jsonKeywords.has(key))
   )
-    return false;
+    return unverified;
   if (record(value)) {
     const properties = schema.properties;
     if (
@@ -50,39 +55,47 @@ function preservesJson(schema: unknown, value: unknown): boolean {
       (schema.additionalProperties !== undefined &&
         typeof schema.additionalProperties !== "boolean")
     )
-      return false;
-    return Object.keys(value).every(
-      (key) =>
-        key !== "__proto__" &&
-        record(properties) &&
-        Object.hasOwn(properties, key) &&
-        preservesJson(properties[key], value[key]),
-    );
+      return unverified;
+    for (const key of Object.keys(value)) {
+      if (key === "__proto__") return unverified;
+      if (!record(properties) || !Object.hasOwn(properties, key))
+        return undeclared;
+      const problem = jsonProblem(properties[key], value[key]);
+      if (problem) return problem;
+    }
+    return;
   }
-  if (Array.isArray(value))
-    return (
-      schema.type === "array" &&
-      record(schema.items) &&
-      value.every((item: unknown) => preservesJson(schema.items, item))
-    );
-  if (value === null) return schema.type === "null";
-  return (
-    schema.type === typeof value ||
-    (schema.type === "integer" && Number.isInteger(value))
-  );
+  if (Array.isArray(value)) {
+    const items = schema.items;
+    if (schema.type !== "array" || !record(items)) return unverified;
+    for (const item of value) {
+      const problem = jsonProblem(items, item);
+      if (problem) return problem;
+    }
+    return;
+  }
+  if (schema.type === "integer" && Number.isInteger(value)) return;
+  if (schema.type !== (value === null ? "null" : typeof value))
+    return unverified;
+  return undefined;
 }
+
+// Match Effect 4.1.0 Schema.isSchema, including inherited brands on structs.
+const effectSchema = "~effect/Schema/Schema";
 
 // OpenCode 2.5.0 decodes after execute.before. Standard Schema validators and
 // Effect codecs can construct new arguments. Permit declarative JSON Schema
 // and the flat, validation-only Effect structs used by read, write and edit.
-function supportedSchema(schema: unknown, input: unknown) {
+function schemaProblem(schema: unknown, input: unknown) {
   if (
     !record(input) ||
     (!record(schema) && typeof schema !== "function") ||
     "~standard" in schema
   )
-    return false;
-  if (!("ast" in schema)) return preservesJson(schema, input);
+    return unverified;
+  if (!(effectSchema in schema) || schema[effectSchema] !== effectSchema)
+    return jsonProblem(schema, input);
+  if (!("ast" in schema)) return unverified;
   const ast: unknown = schema.ast;
   if (
     !record(ast) ||
@@ -94,11 +107,11 @@ function supportedSchema(schema: unknown, input: unknown) {
     ast.indexSignatures.length ||
     !Array.isArray(ast.propertySignatures)
   )
-    return false;
+    return unverified;
   const names = new Set<string>();
   for (const field of ast.propertySignatures as unknown[]) {
     if (!record(field) || typeof field.name !== "string" || !record(field.type))
-      return false;
+      return unverified;
     const type = field.type;
     if (
       type.encoding !== undefined ||
@@ -106,17 +119,19 @@ function supportedSchema(schema: unknown, input: unknown) {
         type._tag !== "Boolean" &&
         type._tag !== "Number")
     )
-      return false;
+      return unverified;
     if (
       type.context !== undefined &&
       (!record(type.context) || type.context.constructorDefault !== undefined)
     )
-      return false;
+      return unverified;
     names.add(field.name);
   }
-  return Object.keys(input).every(
-    (key) => key !== "__proto__" && names.has(key),
-  );
+  for (const key of Object.keys(input)) {
+    if (key === "__proto__") return unverified;
+    if (!names.has(key)) return undeclared;
+  }
+  return undefined;
 }
 
 function remainingBytes(blocks: readonly string[]) {
@@ -193,34 +208,35 @@ export async function registerToolScreening(
   scanner: Scanner,
   repairDisabled: () => Promise<boolean>,
 ) {
-  await tool.hook("execute.before", async (event) => {
+  async function checkCall(event: ToolHooks["execute.before"]) {
     const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
+    if (event.codemode) return "Use a direct tool call instead of Code Mode.";
+    if (!event.info || event.info.name !== event.tool)
+      return "Use the registered tool name and definition.";
     const input = jsonSnapshot(event.input);
     if (!input)
-      throw new Error(
-        `Use plain JSON with at most ${MAX_JSON_VALUES} values and ${MAX_FIELDS - 1} distinct nonempty keys and strings. Limit the combined JSON and decoded text to 8 MiB.`,
-      );
-    if (
-      event.codemode ||
-      event.info?.name !== event.tool ||
-      !supportedSchema(event.info.input, input.value)
-    )
-      throw new Error("GateGoblin cannot verify this tool's input schema.");
+      return `Use plain JSON with at most ${MAX_JSON_VALUES} values and ${MAX_FIELDS - 1} distinct nonempty keys and strings. Limit the combined JSON and decoded text to 8 MiB.`;
+    const problem = schemaProblem(event.info.input, input.value);
+    if (problem) return problem;
     // The built-in repair hook runs first and can remove a dry-run flag.
     if (!(await repairDisabled().catch(() => false)))
-      throw new Error(
-        "GateGoblin requires disabling opencode.tool.input.repair before tool execution.",
-      );
+      return "GateGoblin requires disabling opencode.tool.input.repair before tool execution.";
     const checked = await scanner.screenArguments(input.fields, {
       timeoutMs: deadline - performance.now(),
     });
     if (checked.kind !== "clean")
-      throw new Error(
-        checked.kind === "withheld"
-          ? "Revise the tool arguments to remove flagged values."
-          : "GateGoblin could not verify the tool arguments. Check the scanner and revise the request.",
-      );
+      return checked.kind === "withheld"
+        ? "Revise the tool arguments to remove flagged values."
+        : "GateGoblin could not verify the tool arguments. Check the scanner and revise the request.";
     event.input = input.value;
+    return undefined;
+  }
+
+  await tool.hook("execute.before", async (event) => {
+    // OpenCode skips execute.after on rejection. Never propagate an exception
+    // from inspecting plugin-owned properties or attach it as the cause.
+    const refusal = await checkCall(event).catch(() => unverified);
+    if (refusal) throw new Error(refusal);
   });
 
   await tool.hook("execute.after", async (event) => {
