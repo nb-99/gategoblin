@@ -66,7 +66,16 @@ test("core modules stay independent of adapters, runtime I/O and each other", ()
     fixture("src/review/db.ts", 'import "node:sqlite";');
     fixture("src/protection/cli.ts", 'import "readline/promises";');
     fixture("src/protection/read.ts", runtime);
-    fixture("src/review/reverse.ts", 'import "../protection/read.ts";');
+    fixture(
+      "src/shared-protection.ts",
+      'export type { Screening } from "./protection/types.ts";',
+    );
+    fixture("src/protection/types.ts", 'export type Screening = "clean";');
+    fixture(
+      "src/review/reverse.ts",
+      'export type { Screening } from "../shared-protection.ts";\nimport "../adapters/opencode/host.ts";',
+    );
+    fixture("src/review/runtime.ts", runtime);
     fixture("src/first.ts", 'import "./second.ts";');
     fixture("src/second.ts", 'import "./first.ts";');
     fixture("tests/helper.ts", 'export const value = "test";');
@@ -76,7 +85,9 @@ test("core modules stay independent of adapters, runtime I/O and each other", ()
     expect(result.exitCode).not.toBe(0);
     expect(report).toContain("opencode-sdk-only-in-adapter");
     expect(report).toContain("protection-independent-of-review");
-    expect(report).toContain("review-independent-of-protection");
+    expect(report).toContain(
+      "review-independent-of-protection: src/review/reverse.ts",
+    );
     expect(report).toContain("no-cycles");
     expect(report).toContain("production-independent-of-tests");
     for (const file of [
@@ -88,15 +99,21 @@ test("core modules stay independent of adapters, runtime I/O and each other", ()
     ]) {
       expect(report).toContain(`core-independent-of-io: src/${file}`);
     }
-    expect(report).toContain("core-independent-of-adapters");
+    expect(report).toContain(
+      "core-independent-of-adapters: src/protection/screen.ts",
+    );
+    expect(report).toContain(
+      "core-independent-of-adapters: src/review/reverse.ts",
+    );
 
     const lint = check("lint");
     const diagnostics = lint.stdout.toString() + lint.stderr.toString();
     expect(lint.exitCode).toBe(1);
     expect(diagnostics).toContain("src/protection/read.ts");
+    expect(diagnostics).toContain("src/review/runtime.ts");
     expect(diagnostics).toContain("Unexpected use of 'Bun'");
     expect(diagnostics).toContain("Unexpected use of 'console'");
-    expect(diagnostics.match(/no-restricted-syntax/g)).toHaveLength(2);
+    expect(diagnostics.match(/no-restricted-syntax/g)).toHaveLength(4);
     expect(diagnostics).not.toContain("src/adapters/opencode/host.ts");
   } finally {
     rmSync(cwd, { recursive: true, force: true });
