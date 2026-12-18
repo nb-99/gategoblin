@@ -310,9 +310,10 @@ marker to the provider and stored it in history unchanged.
 On OpenCode 2.5.0, use direct local tools with JSON arguments, terminal text
 results and no live progress. List GateGoblin last in `plugins`. Leave
 OpenCode's built-in [input repair](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/plugin/tool-input-repair.ts)
-enabled. GateGoblin [screens the JSON arguments](docs/adr/0017-tool-input.md)
-that reach `execute.before`, including decoded keys and strings. It blocks
-flagged or unverifiable calls and never substitutes redacted arguments.
+enabled. GateGoblin checks the tool name and [JSON arguments](docs/adr/0017-tool-input.md)
+that reach `execute.before`, including decoded keys and strings. OpenCode can
+echo an unknown name in an error without calling `execute.after`. GateGoblin
+blocks flagged or unverifiable calls and never substitutes redacted arguments.
 Supply plain JSON data. Accessors, proxies and custom array iterators can
 hide values from the scanner, so GateGoblin refuses them.
 
@@ -320,6 +321,12 @@ OpenCode can remove undeclared fields before the hook and [decode arguments](htt
 after it. GateGoblin cannot see secrets created by a later decoder. OpenCode
 can also store and resend the original call, even when execution was blocked.
 Screening outgoing requests is [#18](https://github.com/nb-99/gategoblin/issues/18).
+
+Malformed or incomplete tool arguments can bypass both hooks. OpenCode's
+[parser error](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/session/runner/publish-stream-event.ts#L652-L660)
+can include up to 2,048 characters of raw input. The installed test confirms
+that a synthetic marker in malformed JSON reaches the client, stored history
+and the provider in that error. GateGoblin cannot screen this path.
 
 Use plugins that finish all argument edits before their hooks return. An
 earlier plugin can still change a nested value through a retained reference
@@ -363,6 +370,7 @@ can exceed the field limit even at 100 results. The installed test checks both
 `glob` and `grep` at their default limits, including a marked search result.
 Multiple blocks count individually and again as one concatenated field. JSON
 counts the indented serialization and each distinct nonempty key and string value.
+The name and serialization leave 510 fields for decoded argument strings.
 GateGoblin limits each JSON snapshot to 65,536 values, including containers.
 It restores line breaks in the scanner's copy of the serialization. Otherwise
 a multiline configuration file can turn into one long line and time out.

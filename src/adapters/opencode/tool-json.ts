@@ -18,8 +18,14 @@ function dataValue(container: object, key: string | number): unknown {
 export function jsonSnapshot<T>(
   input: T,
   budget = MAX_INPUT_BYTES,
+  maxFields = MAX_FIELDS,
   onFieldLimit?: () => void,
 ) {
+  // Reserve one field for the serialized context, even for empty objects.
+  if (maxFields < 1) {
+    onFieldLimit?.();
+    return undefined;
+  }
   const fields = new Set<string>();
   let remaining = budget;
   let values = MAX_JSON_VALUES;
@@ -33,7 +39,7 @@ export function jsonSnapshot<T>(
       fields.add(text);
       remaining -= bytes + 1;
     }
-    if (fields.size >= MAX_FIELDS) {
+    if (fields.size >= maxFields) {
       onFieldLimit?.();
       throw new Error("Too many JSON fields");
     }
