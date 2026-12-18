@@ -306,7 +306,7 @@ async function verifyTools(
   }
 }
 
-test("default glob and grep results reach the provider with all 100 files screened", async () => {
+test("default glob and grep deliver 100 files unless distinct matches exceed the field budget", async () => {
   using temp = mkdtempDisposableSync(join(tmpdir(), "search-"));
   const root = realpathSync(temp.path);
   const plugin = install(root);
@@ -328,17 +328,22 @@ test("default glob and grep results reach the provider with all 100 files screen
       "sample",
       plugin,
     );
-    for (const [i, file] of files.entries())
-      writeFileSync(join(options.cwd, file), `number ${i}\n`);
+    for (const [i, file] of files.entries()) {
+      const items = Array.from({ length: 4 }, (_, j) => `item${i * 4 + j}`);
+      writeFileSync(
+        join(options.cwd, file),
+        `number ${i} ${items.join(" ")}\n`,
+      );
+    }
     await withServer(options, async (api) => {
-      for (const [name, marked] of [
-        ["glob", false],
-        ["grep", false],
-        ["grep", true],
+      for (const [name, pattern, expected] of [
+        ["glob", "record-*.txt", "clean"],
+        ["grep", "number .+", "clean"],
+        ["grep", "item[0-9]+", "withheld"],
+        ["grep", "number .+", "redacted"],
       ] as const) {
-        if (marked)
+        if (expected === "redacted")
           writeFileSync(join(options.cwd, files[99]!), `number 99: ${auth}\n`);
-        const pattern = name === "glob" ? "record-*.txt" : "number .+";
         call = { name, id: `search_${name}`, input: { pattern } };
         requests.length = 0;
         const session = await createSession(api);
@@ -354,10 +359,16 @@ test("default glob and grep results reach the provider with all 100 files screen
         if (!record(reply) || typeof reply.content !== "string")
           throw new Error("Missing search response");
         const text = reply.content;
+        if (expected === "withheld") {
+          expect(text === withheld).toBeTrue();
+          continue;
+        }
         expect(files.every((file) => text.includes(file))).toBeTrue();
         if (name === "grep")
           expect(
-            text.includes(marked ? "number 99: [REDACTED]" : "number 99"),
+            text.includes(
+              expected === "redacted" ? "number 99: [REDACTED]" : "number 99",
+            ),
           ).toBeTrue();
       }
     });

@@ -34,6 +34,8 @@ const notices = {
     "GateGoblin could not start the scanner. Check the helper installation and try again.",
   overloaded:
     "GateGoblin reached its scan limit. Try a smaller request or wait for pending scans.",
+  "field-limit":
+    "Too many fields to screen. Request fewer results or reduce the input.",
   expired: "The screening deadline passed. Try a smaller request.",
   failed:
     "GateGoblin could not verify this content. Check the scanner and try again.",
@@ -375,8 +377,8 @@ export function createScanner(options: Options) {
     const deadline = now() + timeoutMs;
     const limit = Math.min(MAX_INPUT_BYTES, byteBudget - reserved);
     const batch = use === "fields" || use === "arguments";
-    if (batch && (!chunks.length || chunks.length > MAX_FIELDS))
-      return reject("overloaded");
+    if (batch && chunks.length > MAX_FIELDS) return reject("field-limit");
+    if (batch && !chunks.length) return reject("overloaded");
     // Unlike chunks of one delivery, distinct fields must not extend a
     // token at the end of the preceding field. Reserve the separating LFs.
     const bytes = measure(chunks, limit) + (batch ? chunks.length - 1 : 0);
@@ -403,6 +405,10 @@ export function createScanner(options: Options) {
 
   start();
   return {
+    // A bounded snapshot can reach the cap before it has a batch to submit.
+    recordFieldLimit() {
+      record(timing("field-limit"));
+    },
     screen(
       use: "action" | "content",
       chunks: readonly string[],

@@ -58,3 +58,7 @@ For example, among completed scans taking at most 5 ms, report the fraction
 that waited at least 25 ms behind one request. Report incomplete observations
 separately. Verify cancellation, expiry and retry accounting. Test that the
 default writes no history and that opted-in history respects both limits.
+
+To relate scan time to batch size, check the [field count](../../CONTRIBUTING.md#inspect-scan-timing)
+on the same record. In the [retry test](../../tests/scanner-service.test.ts),
+two completed fields followed by a shorter failed retry still count as two.

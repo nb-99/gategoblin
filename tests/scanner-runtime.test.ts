@@ -280,6 +280,37 @@ test("large multiline tool arguments survive one scan attempt without losing con
   }
 }, 30000);
 
+test("oversized tool snapshots report one field-limit rejection without scanning", async () => {
+  type Tool = Parameters<typeof registerToolScreening>[0];
+  const hooks = new Map<string, (event: unknown) => Promise<void>>();
+  const tool = {
+    hook(name: string, callback: (event: unknown) => Promise<void>) {
+      hooks.set(name, callback);
+    },
+  };
+  const diagnostics = createDiagnostics();
+  const scanner = createScanner({ binary, diagnostics });
+  try {
+    await registerToolScreening(tool as Tool, scanner);
+    const output = Array.from({ length: 100 }, (_, i) => ({
+      path: `record-${i}.txt`,
+      text: `number ${i}`,
+      matches: Array.from({ length: 4 }, (_, j) => `item${i * 4 + j}`),
+    }));
+    const event = {
+      status: "completed",
+      result: { content: "Found 100 matches", output },
+    };
+    await hooks.get("execute.after")!(event);
+    expect(event.result.content).toContain("GateGoblin withheld");
+    expect(diagnostics.snapshot()).toMatchObject([
+      { outcome: "field-limit", attempts: 0, fieldsScanned: 0 },
+    ]);
+  } finally {
+    await scanner.close();
+  }
+});
+
 test("a full tool batch screens the last field and reports the actual work", async () => {
   const diagnostics = createDiagnostics();
   const scanner = createScanner({ binary, diagnostics });
@@ -300,11 +331,12 @@ test("a full tool batch screens the last field and reports the actual work", asy
     await scanner.screenFields(["single"]);
     await scanner.screen("content", ["one", " delivery"]);
     expect(diagnostics.snapshot().map((r) => r.fieldsScanned)).toEqual([
-      512, 512, 1, 1,
+      512, 512, 0, 1, 1,
     ]);
     expect(diagnostics.summary()).toMatchObject({
       totalFieldsScanned: 1026,
       maxFieldsScanned: 512,
+      fieldLimitRejections: 1,
     });
   } finally {
     await scanner.close();

@@ -67,6 +67,7 @@ test("validates allowlisted fields and rejects unapproved fields and synthetic m
     { ...makeTiming(), outcome: syntheticMarkers[2] },
     { ...makeTiming(), attempts: 3 },
     { ...makeTiming(), attempts: 0, fieldsScanned: 1 },
+    makeTiming({ outcome: "field-limit" }),
     ...[-1, 1.5, 513, syntheticMarkers[0]].map((fieldsScanned) => ({
       ...makeTiming(),
       fieldsScanned,
@@ -172,6 +173,7 @@ test("summarizes fast completed scans blocked by one request separately from mul
     incomplete: 2,
     neverRan: 1,
     fieldCountSamples: 7,
+    fieldLimitRejections: 0,
     totalFieldsScanned: 517,
     maxFieldsScanned: 512,
     fastCompleted: 4,

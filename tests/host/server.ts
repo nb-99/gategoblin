@@ -50,6 +50,7 @@ export function project(
         { action: "read", resource: "corrected.txt", effect: "ask" },
         { action: "glob", resource: "record-*.txt", effect: "allow" },
         { action: "grep", resource: "number .+", effect: "allow" },
+        { action: "grep", resource: "item*", effect: "allow" },
         { action: "lookup", resource: "*", effect: "allow" },
       ],
       model: "fixture/chat",

@@ -9,7 +9,7 @@ import { jsonSnapshot, MAX_JSON_VALUES } from "./tool-json.ts";
 
 type Scanner = Pick<
   ReturnType<typeof createScanner>,
-  "screenFields" | "screenArguments"
+  "screenFields" | "screenArguments" | "recordFieldLimit"
 >;
 
 function remainingBytes(blocks: readonly string[]) {
@@ -32,8 +32,11 @@ export async function screenBlocks(
   deadline = performance.now() + DEFAULT_TIMEOUT_MS,
 ): Promise<FieldDecision> {
   const count = blocks.length;
-  if (!count || count + related.length + (count > 1 ? 1 : 0) > MAX_FIELDS)
+  if (!count) return { kind: "failed" };
+  if (count + related.length + (count > 1 ? 1 : 0) > MAX_FIELDS) {
+    scanner.recordFieldLimit();
     return { kind: "failed" };
+  }
   const fields = [...blocks];
   if (count > 1) fields.push(blocks.join(""));
   const result = await scanner.screenFields([...fields, ...related], {
@@ -87,12 +90,16 @@ export async function registerToolScreening(
 ) {
   const unverified =
     "GateGoblin could not verify the tool arguments. Check the scanner and revise the request.";
+  function snapshot<T>(value: T, budget = MAX_INPUT_BYTES) {
+    return jsonSnapshot(value, budget, scanner.recordFieldLimit);
+  }
+
   async function checkCall(event: ToolHooks["execute.before"]) {
     const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
     if (event.codemode) return "Use a direct tool call instead of Code Mode.";
     // OpenCode owns repair and decoding. Its repair notes can depend on the
     // identity of event.input, so use the snapshot only for screening.
-    const input = jsonSnapshot(event.input);
+    const input = snapshot(event.input);
     if (!input)
       return `Use plain JSON with at most ${MAX_JSON_VALUES} values and ${MAX_FIELDS - 1} distinct nonempty keys and strings. Limit the combined JSON and decoded text to 8 MiB.`;
     const checked = await scanner.screenArguments(input.fields, {
@@ -131,7 +138,7 @@ export async function registerToolScreening(
         const related =
           metadata === undefined
             ? []
-            : jsonSnapshot({ metadata }, remaining - 1)?.fields;
+            : snapshot({ metadata }, remaining - 1)?.fields;
         if (!related) return;
         const result = await screenBlocks(scanner, texts, related, deadline);
         if (result.kind !== "failed")
@@ -147,7 +154,9 @@ export async function registerToolScreening(
       if (!blocks || isProxy(blocks)) return;
       // An earlier hook's iterator need not respect the array length.
       const count = Array.isArray(blocks) ? blocks.length : 0;
-      if (!count || count > MAX_FIELDS) return;
+      if (!count) return;
+      // Multiple blocks also require a field for their concatenation.
+      if (count >= MAX_FIELDS) return scanner.recordFieldLimit();
       const texts: string[] = [];
       for (let i = 0; i < count; i++) {
         const block = blocks[i];
@@ -163,7 +172,7 @@ export async function registerToolScreening(
       const extra =
         metadata === undefined && output === undefined
           ? { value: {}, fields: [] }
-          : jsonSnapshot(
+          : snapshot(
               {
                 ...(metadata !== undefined && { metadata }),
                 ...(output !== undefined && { output }),
