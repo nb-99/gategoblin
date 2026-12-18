@@ -104,6 +104,38 @@ export async function screenBlocks(
 const withheld =
   "GateGoblin withheld the tool response because it could not verify all of its text.";
 
+function permissionPrototype(cause: unknown) {
+  try {
+    if (cause instanceof Error) {
+      const tag: unknown = Object.getOwnPropertyDescriptor(
+        cause,
+        "_tag",
+      )?.value;
+      if (
+        tag === "Permission.BlockedError" ||
+        tag === "Permission.CorrectedError"
+      )
+        return Reflect.getPrototypeOf(cause);
+    }
+  } catch {
+    // An opaque tool exception must not interrupt error replacement.
+  }
+  return null;
+}
+
+// OpenCode 2.5.0 classifies refusals with instanceof against private classes.
+// Expose that identity only to prototype checks. Normal property reads must
+// never reach the original cause, its getters or its serialization methods.
+function screenedError(message: string, prototype: object | null) {
+  const failure = new Error(message);
+  if (!prototype) return failure;
+  const rejection = new Proxy(
+    Object.assign(new Error(message), { feedback: message }),
+    { getPrototypeOf: () => prototype },
+  );
+  return Object.assign(failure, { error: rejection });
+}
+
 export async function registerToolScreening(
   tool: Plugin.Context["tool"],
   scanner: Scanner,
@@ -140,7 +172,8 @@ export async function registerToolScreening(
     if (event.status === "error") {
       const failure: { error: Error } = event;
       const original = event.error;
-      failure.error = new Error(withheld);
+      const prototype = permissionPrototype(original?.error);
+      failure.error = screenedError(withheld, prototype);
       if (typeof original?.message !== "string") return;
       const texts = [original.message];
       const remaining = remainingBytes(texts);
@@ -152,7 +185,8 @@ export async function registerToolScreening(
               ?.fields;
       if (!related) return;
       const result = await screenBlocks(scanner, texts, related, deadline);
-      if (result.kind !== "failed") failure.error = new Error(result.fields[0]);
+      if (result.kind !== "failed")
+        failure.error = screenedError(result.fields[0]!, prototype);
       return;
     }
 

@@ -10,6 +10,7 @@ import { createSession, project, record, withServer } from "./server.ts";
 function fakeProvider(prompt: string, result: string) {
   let sawPrompt = false;
   let sawResult = false;
+  let sawMarker = false;
   const provider = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -18,6 +19,7 @@ function fakeProvider(prompt: string, result: string) {
       if (new URL(request.url).pathname !== "/v1/chat/completions")
         return new Response(null, { status: 404 });
       const body: unknown = await request.json();
+      sawMarker ||= JSON.stringify(body).includes(syntheticMarkers[0]);
       if (!record(body) || !Array.isArray(body.messages))
         return new Response(null, { status: 400 });
       const messages: unknown[] = body.messages;
@@ -49,6 +51,7 @@ function fakeProvider(prompt: string, result: string) {
     baseURL: `http://127.0.0.1:${provider.port}/v1`,
     stop: () => provider.stop(true),
     verify() {
+      expect(sawMarker).toBeFalse();
       if (!sawPrompt) throw new Error("Provider missed prompt");
       if (!sawResult) throw new Error("Provider missed read result");
     },
@@ -106,6 +109,7 @@ async function exercise(mode: "baseline" | "disconnected" | "screened") {
     );
     if (!record(history) || !Array.isArray(history.data))
       throw new Error("Missing history");
+    expect(JSON.stringify(history).includes(syntheticMarkers[0])).toBeFalse();
     const messages: unknown[] = history.data;
     expect(
       messages.some((m) => record(m) && m.type === "user" && m.text === prompt),

@@ -319,6 +319,11 @@ file results and failed scans produce a withholding notice. GateGoblin checks
 metadata and structured output in the same batch to catch repeated values.
 It keeps those fields only when the whole batch is clean. For errors, it
 checks the message and metadata together and returns only the screened message.
+For native permission denials and corrections, OpenCode 2.5.0 uses private
+[error classes](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/session/to-session-error.ts#L106-L117)
+to identify `permission.rejected`. GateGoblin preserves that classification
+on a fresh error without copying the original feedback, rules or resources.
+Recheck denial and correction handling on host upgrades.
 
 Each hook allows 15 seconds, 97 fields and 8 MiB including newline separators.
 Multiple blocks count individually and again as one concatenated field. JSON
