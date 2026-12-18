@@ -1,0 +1,337 @@
+import { createHash } from "node:crypto";
+import type { ScanTiming } from "../../diagnostics.ts";
+import { screen, type ScreeningDecision } from "../../protection/screen.ts";
+import type { FixtureTrust } from "./findings.ts";
+import {
+  MAX_INPUT_BYTES,
+  startHelper,
+  type HelperTransport,
+} from "./transport.ts";
+
+const capacity = 32;
+const byteBudget = 32 * 1024 * 1024;
+const attemptMs = 5000;
+const marker =
+  "ghp_" + createHash("sha256").update("readiness").digest("hex").slice(0, 36);
+const control = "🗝 GateGoblin\r\nline two\0";
+
+// Explanations are for the caller, never part of a stored timing record.
+const notices = {
+  unavailable:
+    "GateGoblin could not start the scanner. Check the helper installation and try again.",
+  overloaded:
+    "GateGoblin reached its scan limit. Try a smaller request or wait for pending scans.",
+  expired: "The screening deadline passed. Try a smaller request.",
+  failed:
+    "GateGoblin could not verify this content. Check the scanner and try again.",
+  withheld:
+    "Screening would change the action. Remove the flagged value and submit the action again.",
+};
+
+const clock = {
+  now: () => performance.now(),
+  after: (ms: number, callback: () => void) => {
+    const timer = setTimeout(callback, Math.ceil(ms));
+    return () => clearTimeout(timer);
+  },
+};
+
+type Options = {
+  binary: string;
+  diagnostics: { record(event: ScanTiming): void };
+  notify?: (message: string) => void;
+  trust?: FixtureTrust;
+  clock?: typeof clock;
+  launch?: typeof startHelper;
+};
+
+type Request = {
+  use: "action" | "content";
+  input: string;
+  bytes: number;
+  deadline: number;
+  signal: AbortSignal | undefined;
+  resolve: (decision: ScreeningDecision) => void;
+  dispose: () => void;
+  timing: ScanTiming;
+  since: number;
+  blockerMs: number;
+};
+
+function timing(outcome: ScanTiming["outcome"]): ScanTiming {
+  return {
+    queueMs: 0,
+    scanMs: 0,
+    recoveryMs: 0,
+    largestBlockerMs: 0,
+    attempts: 0,
+    outcome,
+  };
+}
+
+// Buffer counts each isolated surrogate as three bytes. Across a chunk
+// boundary the pair instead occupies four, even with empty chunks between.
+function measure(chunks: readonly string[], limit: number) {
+  let bytes = 0;
+  let high = false;
+  for (const chunk of chunks) {
+    if (!chunk.length) continue;
+    if (high && /^[\udc00-\udfff]/.test(chunk)) bytes -= 2;
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > limit) break;
+    high = /[\ud800-\udbff]$/.test(chunk);
+  }
+  return bytes;
+}
+
+async function verify(helper: HelperTransport) {
+  const marked = `token = ${marker}\n`;
+  return (
+    (await helper.scan(marked)) === "token = [REDACTED]\n" &&
+    (await helper.scan(control)) === control
+  );
+}
+
+// One owner per plugin instance. A callback from a retired helper cannot
+// dispatch, deliver, or invalidate a request on its replacement.
+export function createScanner(options: Options) {
+  const { now, after } = options.clock ?? clock;
+  const queue: Request[] = [];
+  let reserved = 0;
+  let helper: HelperTransport | undefined;
+  let ready = false;
+  let verifiedOnce = false;
+  let closed = false;
+  let delay = 100;
+  let stopTimer: (() => void) | undefined;
+  let stopping = Promise.resolve();
+
+  function record(event: ScanTiming) {
+    try {
+      options.diagnostics.record(event);
+    } catch {
+      // A missing observation must never hold the next request.
+    }
+  }
+
+  function notify(outcome: ScanTiming["outcome"]) {
+    if (
+      !options.notify ||
+      outcome === "clean" ||
+      outcome === "redacted" ||
+      outcome === "closed" ||
+      outcome === "cancelled"
+    )
+      return;
+    queueMicrotask(() => {
+      try {
+        options.notify?.(notices[outcome]);
+      } catch {
+        // An unavailable display cannot change a decision.
+      }
+    });
+  }
+
+  // Settle overlaps on phase boundaries. The same head can run twice;
+  // reset its contribution only when it actually leaves the FIFO.
+  function account(request: Request, at: number) {
+    const elapsed = at - request.since;
+    request.since = at;
+    const t = request.timing;
+    if (!ready) t.recoveryMs += elapsed;
+    else if (request === queue[0] && t.attempts) t.scanMs += elapsed;
+    else if (queue[0]?.timing.attempts) {
+      t.queueMs += elapsed;
+      request.blockerMs += elapsed;
+      t.largestBlockerMs = Math.max(t.largestBlockerMs, request.blockerMs);
+    }
+  }
+
+  function finish(
+    request: Request,
+    outcome: ScanTiming["outcome"],
+    result: ScreeningDecision = { kind: "failed" },
+  ) {
+    const index = queue.indexOf(request);
+    if (index < 0) return;
+    const at = now();
+    account(request, at);
+    if (index === 0) {
+      for (const other of queue.slice(1)) {
+        account(other, at);
+        other.blockerMs = 0;
+      }
+    }
+    queue.splice(index, 1);
+    reserved -= request.bytes;
+    request.dispose();
+    request.timing.outcome = outcome;
+    request.resolve(result);
+    record(request.timing);
+    if (outcome !== "unavailable")
+      notify(outcome === "expired" && !ready ? "unavailable" : outcome);
+  }
+
+  function retryStart() {
+    if (closed) return;
+    if (!verifiedOnce && delay === 100) notify("unavailable");
+    stopTimer = after(delay, start);
+    delay = Math.min(delay * 2, 5000);
+  }
+
+  function retire(
+    current: HelperTransport,
+    reason: "failure" | "cancel" | "close",
+  ) {
+    stopTimer?.();
+    const at = now();
+    for (const request of queue) account(request, at);
+    ready = false;
+    helper = undefined;
+    stopping = current.close();
+    // An intentional interruption says nothing about helper health. Only
+    // failed attempts and failed starts need the backoff.
+    if (reason === "failure") void stopping.then(retryStart);
+    if (reason === "cancel") void stopping.then(start);
+  }
+
+  function interrupt(current: HelperTransport) {
+    if (current !== helper) return;
+    const active = ready ? queue[0] : undefined;
+    retire(current, "failure");
+    if (active && active.deadline <= now()) finish(active, "expired");
+    else if (active?.timing.attempts === 2) finish(active, "failed");
+    if (!verifiedOnce) {
+      for (const request of [...queue]) finish(request, "unavailable");
+    }
+  }
+
+  function cancel(request: Request, outcome: "cancelled" | "expired") {
+    const active = ready && request === queue[0];
+    finish(request, outcome);
+    if (active) retire(helper!, "cancel");
+  }
+
+  function dispatch() {
+    const current = helper;
+    if (!current || !ready) return;
+    while (queue[0] && queue[0].deadline <= now()) finish(queue[0], "expired");
+    const request = queue[0];
+    if (!request) return;
+    const started = now();
+    for (const waiting of queue) waiting.since = started;
+    request.timing.attempts = request.timing.attempts === 0 ? 1 : 2;
+    const until = started + attemptMs;
+    stopTimer = after(attemptMs, () => {
+      if (request === queue[0]) interrupt(current);
+    });
+    void screen(request.use, [request.input], (input) =>
+      current.scan(input, options.trust),
+    ).then((result) => {
+      if (current !== helper || request !== queue[0]) return;
+      stopTimer?.();
+      if (result.kind === "failed" || now() >= until) return interrupt(current);
+      if (request.deadline <= now()) finish(request, "expired");
+      else finish(request, result.kind, result);
+      dispatch();
+    });
+  }
+
+  function start() {
+    if (closed) return;
+    let current: HelperTransport;
+    try {
+      current = (options.launch ?? startHelper)(options.binary);
+    } catch {
+      retryStart();
+      return;
+    }
+    helper = current;
+    const until = now() + attemptMs;
+    stopTimer = after(attemptMs, () => interrupt(current));
+    void current.exited.then(() => interrupt(current));
+    void verify(current)
+      .catch(() => false)
+      .then((ok) => {
+        if (helper !== current) return;
+        if (!ok || now() >= until) return interrupt(current);
+        stopTimer?.();
+        const at = now();
+        for (const request of queue) account(request, at);
+        verifiedOnce = true;
+        ready = true;
+        delay = 100;
+        dispatch();
+      });
+  }
+
+  function enqueue(request: Request) {
+    const abort = () => cancel(request, "cancelled");
+    const stop = after(request.deadline - now(), () =>
+      cancel(request, "expired"),
+    );
+    request.signal?.addEventListener("abort", abort, { once: true });
+    request.dispose = () => {
+      stop();
+      request.signal?.removeEventListener("abort", abort);
+    };
+    reserved += request.bytes;
+    queue.push(request);
+    if (queue.length === 1) dispatch();
+  }
+
+  start();
+  return {
+    screen(
+      use: Request["use"],
+      chunks: readonly string[],
+      {
+        signal,
+        timeoutMs = 15000,
+      }: { signal?: AbortSignal; timeoutMs?: number } = {},
+    ): Promise<ScreeningDecision> {
+      const reject = (reason: ScanTiming["outcome"]) => {
+        record(timing(reason));
+        if (reason !== "unavailable") notify(reason);
+        return Promise.resolve<ScreeningDecision>({ kind: "failed" });
+      };
+      if (closed) return reject("closed");
+      if (signal?.aborted) return reject("cancelled");
+      if (!(timeoutMs > 0 && timeoutMs <= 2_147_483_647))
+        return reject("expired");
+      if (!verifiedOnce && !helper) return reject("unavailable");
+      if (queue.length >= capacity) return reject("overloaded");
+      const deadline = now() + timeoutMs;
+      const limit = Math.min(MAX_INPUT_BYTES, byteBudget - reserved);
+      const bytes = measure(chunks, limit);
+      if (bytes > limit) return reject("overloaded");
+      const input = chunks.join("");
+      if (!input.isWellFormed()) return reject("failed");
+      const since = now();
+      if (since >= deadline) return reject("expired");
+      const { promise, resolve } = Promise.withResolvers<ScreeningDecision>();
+      enqueue({
+        use,
+        input,
+        bytes,
+        signal,
+        deadline,
+        since,
+        blockerMs: 0,
+        timing: timing("failed"),
+        resolve,
+        dispose: () => {},
+      });
+      return promise;
+    },
+    close() {
+      if (!closed) {
+        closed = true;
+        stopTimer?.();
+        if (helper) retire(helper, "close");
+        for (const request of [...queue]) finish(request, "closed");
+      }
+      return stopping;
+    },
+  };
+}

@@ -154,6 +154,66 @@ rounds serially. Report the maximum process RSS across the fresh helpers
 through first use and a separate session peak across all warm workloads.
 Linux measures RSS in a separate replay with GNU time.
 
+### Check the local scanner
+
+Run `nix develop -c bun test tests/scanner-` to exercise the
+[adapter](src/adapters/scanner/service.ts). Pass the absolute path to the
+matching `gategoblin-scanner` binary from the deployment. Create one scanner
+per plugin instance and call `close()` on unload. The default shell builds
+the helper with lazy RE2. [A small bridge](helper/spans.go) exposes the final
+byte ranges from the pinned upstream redactor, including literal repeats.
+On upgrades, the [Go tests](helper/main_test.go) compare the rendered ranges
+with `Redactor.String`. An empty range list means unchanged only after the
+client validates the complete reply.
+
+The FIFO admits up to 32 requests and 32 MiB of UTF-8 input, including the
+active scan. Each frame allows 8 MiB of input and 65,536 findings. A scan or
+readiness attempt has 5 seconds. The default caller deadline is 15 seconds
+including queueing, recovery and one possible retry. A failed decision has
+no deliverable text.
+
+For [fixture trust](docs/adr/0012-disclosure.md), the deployment binds the
+instance's canonical checkout root and workspace to a stable repository ID
+in settings outside the checkout. If the binding is missing or ambiguous,
+omit `trust`. Never infer identity from Git remotes or checkout files.
+Pass the bound ID as `trust.repository` and a map from IDs to sets of exact,
+independently verified nonfunctional strings as `trust.verified`. Remove an
+entry to revoke it, including for pending scans. Close the instance before
+changing its repository binding. A match covers one entire reported range.
+
+Run `nix develop .#evaluation -c just bench-runtime` to compare full text
+and range replies. The `runtime` workflow input also runs this on Linux.
+Each protocol row starts a fresh Bun client and helper. After three warmups,
+it checks 50 replies and reports median and p95 latency and client peak RSS.
+The service rows measure startup through a first clean result and warm scans
+of prose and JSON logs through the queue.
+The burst probe holds 32 fragmented 1 MiB inputs across one forced replacement.
+It reports client heap and RSS growth and live chunk arrays after collection.
+Compare ASCII with one non-Latin-1 character per request. Bun can use two
+bytes per character for the entire string, so the UTF-8 budget bounds the
+wire payload rather than the heap.
+
+### Inspect scan timing
+
+Pass `createDiagnostics()` as the scanner's `diagnostics` sink. Its `summary()`
+counts completed scans taking at most 5 ms and the subset delayed at least
+25 ms by one earlier request. The default keeps 1,024 records in memory.
+
+To opt in, pass `createSqliteHistoryStore({ enabled: true, trustedRoot,
+checkoutRoot, path })` as the sink's `history`. Supply a distinct database
+path per instance under a private, deployment-owned directory outside the
+checkout. Use absolute paths. Call `await history.summary()` for the retained
+window and `await history.close()` on unload. The worker prunes on open,
+write and summary, keeping at most 90 days or 1,000,000 records. Check
+`history.lastNotice()` for dropped measurements. Clearing the option stops
+writes. The deployment owns removal of an inactive database.
+
+To debug temporarily, pass `enabled: true`, an `expiresAtMs` timestamp and
+the scanner's content-screening function to `createDebugSession`. Display
+only `screened` results. Call `stop()` to end the session early.
+
+### Check permissions and the host baseline
+
 Run `bun test tests/permissions` to score the [permission cases](tests/permissions/cases.ts)
 for [#4](https://github.com/nb-99/gategoblin/issues/4). The synthetic static
 policy asks for every shell command except one explicit denial. Of six cases

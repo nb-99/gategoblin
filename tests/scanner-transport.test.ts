@@ -1,0 +1,222 @@
+import { expect, test } from "bun:test";
+import { mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  MAX_INPUT_BYTES,
+  startHelper,
+} from "../src/adapters/scanner/transport.ts";
+
+const marker = "GG_SYNTHETIC_SECRET_TOKEN_9876543210";
+
+// The client sends only one request at a time. Consume each body before
+// sending a scripted response, even for a frame larger than the pipe.
+function fixture(
+  directory: string,
+  reply: string,
+  greeting = "gategoblin/1 betterleaks/2.0.3 re2 lazy\n",
+) {
+  const path = join(directory, "helper");
+  writeFileSync(
+    path,
+    `#!${process.execPath}
+    await Bun.write(Bun.stdout,${JSON.stringify(greeting)});
+    let header = Buffer.alloc(8), used = 0, last = 0;
+    for await (let chunk of Bun.stdin.stream()) {
+      if (used < 8) {
+        const n = Math.min(8-used,chunk.length);
+        header.set(chunk.subarray(0,n),used);
+        used += n;
+        chunk = chunk.subarray(n);
+        if (used < 8) continue;
+      }
+      const id = header.readUInt32BE(), length = header.readUInt32BE(4);
+      used += chunk.length;
+      if (used < length + 8) continue;
+      if (used !== length + 8 || id !== ++last) process.exit(1);
+      used = 0;
+      const clean = Buffer.concat([header,Buffer.alloc(4)]);
+      ${reply}
+    }
+  `,
+    { mode: 0o700 },
+  );
+  return startHelper(path);
+}
+
+test("an incompatible helper cannot return a clean decision", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "scanner-"));
+  for (const greeting of [
+    "",
+    "gategoblin/1 betterleaks/2.0.2 re2 lazy\n",
+    "gategoblin/1 betterleaks/2.0.3 stdlib lazy\n",
+    "gategoblin/1 betterleaks/2.0.3 re2 precompiled\n",
+  ]) {
+    const helper = fixture(
+      root.path,
+      "await Bun.write(Bun.stdout,clean);",
+      greeting,
+    );
+    try {
+      await rejected(helper.scan(marker), /^Incompatible helper$/);
+    } finally {
+      await helper.close();
+    }
+  }
+});
+
+function frame(...fields: number[]) {
+  const bytes = Buffer.alloc(fields.length * 4);
+  fields.forEach((value, i) => bytes.writeUInt32BE(value, i * 4));
+  return bytes;
+}
+
+async function rejected(result: Promise<unknown>, message: RegExp) {
+  const error: unknown = await result.then(
+    () => null,
+    (cause: unknown) => cause,
+  );
+  expect(error instanceof Error && message.test(error.message)).toBeTrue();
+}
+
+test("startup failures exclude the binary path", () => {
+  for (const path of ["", "relative/helper", "/bad\0path"])
+    expect(() => startHelper(path)).toThrow("Invalid helper binary path");
+  expect(() => startHelper(`/nonexistent/${marker}`)).toThrow(
+    /^Helper startup failed$/,
+  );
+});
+
+test("the helper runs outside the checkout with no arguments, environment or stderr forwarding", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "scanner-"));
+  const helper = fixture(
+    root.path,
+    `
+    if(process.argv.length!==2 || Object.keys(process.env).length || process.cwd()!=="/") process.exit(1);
+    process.stderr.write("stderr noise");
+    await Bun.write(Bun.stdout,clean);
+  `,
+  );
+  try {
+    expect(await helper.scan("")).toBe("");
+  } finally {
+    await helper.close();
+  }
+});
+
+test("split UTF-8 range frames and concurrent rejection preserve the active request", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "scanner-"));
+  const helper = fixture(
+    root.path,
+    `
+    const out = id === 1 ? Buffer.from([${frame(1, 13, 2, 0, 5, 5, 10).join(",")}]) : clean;
+    for(let i=0;i<out.length;i+=3) {
+      await Bun.write(Bun.stdout,out.subarray(i,i+3));
+      await Bun.sleep(1);
+    }
+  `,
+  );
+  try {
+    const first = helper.scan("café 😀 ok");
+    await rejected(helper.scan(marker), /^Helper busy$/);
+    expect(await first).toBe("[REDACTED][REDACTED] ok");
+    expect(await helper.scan("second")).toBe("second");
+  } finally {
+    await helper.close();
+  }
+});
+
+test("oversized or malformed input leaves the healthy helper available", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "scanner-"));
+  const helper = fixture(root.path, "await Bun.write(Bun.stdout,clean);");
+  try {
+    const exact = "x".repeat(MAX_INPUT_BYTES);
+    for (const large of [marker + exact, "€".repeat(3 * 1024 * 1024)])
+      await rejected(helper.scan(large), /^Input exceeds maximum size$/);
+    for (const bad of [`${marker}\ud800`, `\udc00${marker}`, `\ud800a`])
+      await rejected(helper.scan(bad), /^Invalid UTF-16 input$/);
+    expect((await helper.scan(exact)) === exact).toBeTrue();
+    expect(await helper.scan("still healthy")).toBe("still healthy");
+  } finally {
+    await helper.close();
+  }
+});
+
+const size = Buffer.byteLength(`café ${marker}`);
+for (const [name, reply] of [
+  ["empty", frame()],
+  ["short header", frame(1)],
+  ["wrong ID", frame(2, size, 0)],
+  ["zero ID", frame(0, size, 0)],
+  ["wrong length", frame(1, size + 1, 0)],
+  ["too many spans", frame(1, size, 65537)],
+  ["short body", frame(1, size, 1, 0)],
+  ["extra data", frame(1, size, 0, 1)],
+  ["empty span", frame(1, size, 1, 2, 2)],
+  ["inverted", frame(1, size, 1, 2, 1)],
+  ["outside", frame(1, size, 1, 0, size + 1)],
+  ["unordered", frame(1, size, 2, 5, 6, 0, 2)],
+  ["overlap", frame(1, size, 2, 0, 6, 5, 7)],
+  ["split start", frame(1, size, 1, 4, 5)],
+  ["split end", frame(1, size, 1, 0, 4)],
+] as const) {
+  test(`invalid reply retires helper: ${name}`, async () => {
+    using root = mkdtempDisposableSync(join(tmpdir(), "scanner-"));
+    const truncated = name === "empty" || name.startsWith("short");
+    const helper = fixture(
+      root.path,
+      `
+      await Bun.write(Bun.stdout, Buffer.from([${reply.join(",")} ]));
+      ${truncated ? "process.exit(0);" : "await Bun.sleep(30000);"}
+    `,
+    );
+    try {
+      await rejected(
+        helper.scan(`café ${marker}`),
+        truncated
+          ? /^(Truncated response|Helper exited)$/
+          : /^(Invalid response (header|spans)|Excess response data)$/,
+      );
+      await helper.exited;
+      await rejected(helper.scan("next"), /^Helper closed$/);
+    } finally {
+      await helper.close();
+    }
+  });
+}
+
+test("unsolicited idle output retires the helper", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "scanner-"));
+  const helper = fixture(
+    root.path,
+    `
+    await Bun.write(Bun.stdout,clean);
+    await Bun.sleep(25);
+    await Bun.write(Bun.stdout,clean);
+  `,
+  );
+  try {
+    expect(await helper.scan("ok")).toBe("ok");
+    await helper.exited;
+    await rejected(helper.scan("next"), /^Helper closed$/);
+  } finally {
+    await helper.close();
+  }
+});
+
+test("close interrupts pending reads and writes and is idempotent", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "scanner-"));
+  const hung = join(root.path, "hung");
+  writeFileSync(hung, `#!${process.execPath}\nawait Bun.sleep(60000);`, {
+    mode: 0o700,
+  });
+  for (const input of [marker, "x".repeat(MAX_INPUT_BYTES)]) {
+    const helper = startHelper(hung);
+    const pending = rejected(helper.scan(input), /^Helper closed$/);
+    await Bun.sleep(10);
+    const start = performance.now();
+    await Promise.all([helper.close(), helper.close(), helper.exited]);
+    expect(performance.now() - start).toBeLessThan(1000);
+    await pending;
+  }
+});

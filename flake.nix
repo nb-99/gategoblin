@@ -24,6 +24,7 @@
             # Run the pinned binary directly to avoid entering this shell twice.
             LEFTHOOK_BIN = "${pkgs.lefthook}/bin/lefthook";
             OPENCODE_TEST_HOST = "${pkgs.opencode}/bin/opencode";
+            GATEGOBLIN_TEST_SCANNER = "${helper}/bin/gategoblin-scanner";
             TEST_BETTERLEAKS = "${betterleaks}/bin/betterleaks";
             TEST_GITLEAKS = "${pkgs.gitleaks}/bin/gitleaks";
             TEST_STRACE = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.strace}/bin/strace";

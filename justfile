@@ -62,6 +62,10 @@ bench-integrations:
 bench-engines:
     bun --no-install tests/scanners/engines.ts
 
+# Compare full replies with validated ranges and measure pending queue memory.
+bench-runtime:
+    bun --no-install tests/scanners/runtime.ts
+
 # Check the shipped documentation, including both project skills.
 docs:
     rumdl check README.md CONTRIBUTING.md docs/adr .agents/skills
