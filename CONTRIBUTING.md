@@ -409,10 +409,13 @@ A fresh request in the same session can succeed after recovery.
 
 Use UTF-8 JSON as serialized by `JSON.stringify`. The scanner checks structured
 context, decoded keys and strings, embedded JSON objects and arrays, and
-text blocks joined within each `content` array. On Responses replays, it
-also joins adjacent assistant items. A single match spanning commentary
-and the final answer gets a replacement in each affected item. GateGoblin
-withholds ambiguous edits. If the scanner flags `prompt_cache_key`, the
+text blocks joined within each `content` or `output` array. On Responses
+replays, it joins assistant strings and text blocks across reasoning items.
+User messages and tool calls end the run. A single match spanning commentary
+and the final answer gets a replacement in each affected item.
+
+GateGoblin withholds requests with duplicate keys in embedded JSON, flagged
+function names or ambiguous edits. If the scanner flags `prompt_cache_key`, the
 plugin drops that optional field so unrelated sessions do not share the
 same replacement key. It checks the rewritten payload again within the
 original 15 seconds.
