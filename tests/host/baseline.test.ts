@@ -2,47 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempDisposableSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { project, record, withServer } from "./server.ts";
-
-function reply(read: boolean) {
-  const delta = read
-    ? {
-        tool_calls: [
-          {
-            index: 0,
-            id: "read_sample",
-            type: "function",
-            function: {
-              name: "read",
-              arguments: JSON.stringify({ path: "sample.txt" }),
-            },
-          },
-        ],
-      }
-    : { content: "Done" };
-  const chunk = (delta: object, finish_reason: string | null) =>
-    `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 1, model: "chat", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
-  return new Response(
-    chunk({ role: "assistant", ...delta }, null) +
-      chunk({}, read ? "tool_calls" : "stop") +
-      "data: [DONE]\n\n",
-    { headers: { "content-type": "text/event-stream" } },
-  );
-}
-
-function containsText(content: unknown, expected: string) {
-  if (typeof content === "string") return content.includes(expected);
-  return (
-    Array.isArray(content) &&
-    content.some(
-      (part: unknown) =>
-        record(part) &&
-        part.type === "text" &&
-        typeof part.text === "string" &&
-        part.text.includes(expected),
-    )
-  );
-}
+import { containsText, reply } from "./provider.ts";
+import { createSession, project, record, withServer } from "./server.ts";
 
 function fakeProvider(prompt: string, result: string) {
   let sawPrompt = false;
@@ -113,17 +74,7 @@ async function exercise(disconnect: boolean) {
   try {
     const options = project(realpathSync(root.path), provider.baseURL, result);
     const session = await withServer(options, async (api) => {
-      const created = await api("session", {
-        title: "Fixture",
-        model: { providerID: "fixture", id: "chat" },
-      });
-      if (
-        !record(created) ||
-        !record(created.data) ||
-        typeof created.data.id !== "string"
-      )
-        throw new Error("Session missing");
-      const session = `session/${created.data.id}`;
+      const session = await createSession(api);
       if (disconnect) await provider.stop();
       await api(`${session}/prompt`, { text: prompt });
       // OpenCode retries connection failures beyond the test's deadline.

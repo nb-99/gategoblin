@@ -240,9 +240,21 @@ and allows it to read `sample.txt`. A loopback provider checks the prompt
 and tool result. A second server reads both from stored history. A separate
 test disconnects the provider and checks that delivery fails.
 
-`just test`, the pre-push hook and CI all run this baseline before GateGoblin
-is installed. The test fails if it detects system-wide OpenCode configuration
-or managed preferences because the host loads them even with a temporary home.
+`just test`, the pre-push hook and CI run this baseline and the
+[installed-plugin test](tests/host/installed.test.ts) for [#15](https://github.com/nb-99/gategoblin/issues/15).
+Both require a host without system-wide OpenCode configuration or managed
+preferences because the host loads them even with a temporary home.
+
+`just pack <new-directory>` stages compiled ESM and the development shell's
+scanner in a host-specific test tarball. The test installs it offline without
+development dependencies. It checks `session.prompt` redaction at the provider
+and in history after restart, provider request counts, helper reuse and cleanup
+across reload and shutdown, and blocked admission without the helper.
+Portable npm and Nix installation
+remain [separate work](https://github.com/nb-99/gategoblin/issues/20).
+
+Treat slash commands as unsupported. In an OpenCode 2.5.0 probe, `/goal`
+sent a synthetic marker to the provider and stored it in history unchanged.
 
 ## Prepare a release
 

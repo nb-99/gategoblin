@@ -2,11 +2,12 @@
 
 **Hoards secrets. Checks permissions. Has opinions.**
 
-GateGoblin is an experimental OpenCode plugin in the design stage. It aims to
-keep secrets out of model requests and help users decide which tool actions
-to approve. There is no installable plugin yet.
+GateGoblin is an experimental OpenCode server plugin. The development build
+screens plain text submitted through `session.prompt` and blocks attachments
+on that path. Slash commands such as `/goal` can bypass this hook. Tool calls,
+tool results and final model requests remain unprotected. There is no release yet.
 
-## Two jobs for one goblin
+## Two planned jobs for one goblin
 
 The [single-plugin design](docs/adr/0002-plugin.md) requires secret protection
 whenever GateGoblin is loaded. Permission review is off by default.
@@ -17,8 +18,9 @@ whenever GateGoblin is loaded. Permission review is off by default.
 - **Review permissions.** Optionally compare a pending action with what the
   user asked for. If the evidence is unclear, leave the decision to the user.
 
-Ordinary assistant replies stream to the user and enter local history without
-screening. GateGoblin screens that text if a tool or model request reuses it.
+The design lets ordinary assistant replies stream to the user and enter local
+history unchanged. GateGoblin will screen that text when a tool or model
+request reuses it.
 
 The design supports secret protection without an external sandbox. The
 deployment controls process isolation and credential access. See the

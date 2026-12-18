@@ -30,17 +30,20 @@
             TEST_STRACE = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.strace}/bin/strace";
             TEST_TIME = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.time}/bin/time";
             TEST_TIMEOUT = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.coreutils}/bin/timeout";
-            packages = with pkgs; [
-              betterleaks
-              actionlint
-              bun
-              just
-              lefthook
-              nixfmt
-              nodejs
-              pnpm
-              rumdl
-            ];
+            packages =
+              with pkgs;
+              [
+                betterleaks
+                actionlint
+                bun
+                just
+                lefthook
+                nixfmt
+                nodejs
+                pnpm
+                rumdl
+              ]
+              ++ lib.optionals stdenv.hostPlatform.isLinux [ procps ];
           };
         in
         {
