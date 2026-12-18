@@ -1,4 +1,4 @@
-import type { ScreeningDecision } from "./protection/screen.ts";
+import { MAX_FIELDS, type ScreeningDecision } from "./protection/screen.ts";
 
 export const HISTORY_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 export const HISTORY_MAX_RECORDS = 1_000_000;
@@ -20,6 +20,7 @@ export type ScanTiming = {
   scanMs: number;
   recoveryMs: number;
   largestBlockerMs: number;
+  fieldsScanned: number;
   attempts: 0 | 1 | 2;
   outcome: (typeof outcomes)[number];
 };
@@ -39,6 +40,9 @@ export type ScanTimingSummary = {
   completed: number;
   incomplete: number;
   neverRan: number;
+  fieldCountSamples: number;
+  totalFieldsScanned: number;
+  maxFieldsScanned: number;
   fastCompleted: number;
   fastBlockedBySingle: number;
   fastBlockedBySingleRatio: number | null;
@@ -51,6 +55,7 @@ const KEYS = new Set<PropertyKey>([
   "scanMs",
   "recoveryMs",
   "largestBlockerMs",
+  "fieldsScanned",
   "attempts",
   "outcome",
 ]);
@@ -71,14 +76,25 @@ export function validateScanTiming(input: unknown): ScanTiming | null {
     )
   )
     return null;
-  const { queueMs, scanMs, recoveryMs, largestBlockerMs, attempts, outcome } =
-    input as Record<string, unknown>;
+  const {
+    queueMs,
+    scanMs,
+    recoveryMs,
+    largestBlockerMs,
+    fieldsScanned,
+    attempts,
+    outcome,
+  } = input as Record<string, unknown>;
   if (
     !nonNeg(queueMs) ||
     !nonNeg(scanMs) ||
     !nonNeg(recoveryMs) ||
     !nonNeg(largestBlockerMs) ||
     largestBlockerMs > queueMs ||
+    !nonNeg(fieldsScanned) ||
+    !Number.isInteger(fieldsScanned) ||
+    fieldsScanned > MAX_FIELDS ||
+    (attempts === 0 && fieldsScanned !== 0) ||
     (attempts !== 0 && attempts !== 1 && attempts !== 2) ||
     typeof outcome !== "string" ||
     !OUTCOMES.has(outcome)
@@ -89,6 +105,7 @@ export function validateScanTiming(input: unknown): ScanTiming | null {
     scanMs,
     recoveryMs,
     largestBlockerMs,
+    fieldsScanned,
     attempts,
     outcome: outcome as ScanTiming["outcome"],
   };
@@ -100,11 +117,15 @@ export function summarizeScanTimings(
   let completed = 0,
     incomplete = 0,
     neverRan = 0,
+    totalFieldsScanned = 0,
+    maxFieldsScanned = 0,
     fastCompleted = 0,
     fastBlockedBySingle = 0,
     fastDelayedByMultiple = 0,
     fastDelayedByRecovery = 0;
   for (const r of records) {
+    totalFieldsScanned += r.fieldsScanned;
+    maxFieldsScanned = Math.max(maxFieldsScanned, r.fieldsScanned);
     if (r.attempts === 0) {
       neverRan += 1;
       incomplete += 1;
@@ -129,6 +150,9 @@ export function summarizeScanTimings(
     completed,
     incomplete,
     neverRan,
+    fieldCountSamples: records.length,
+    totalFieldsScanned,
+    maxFieldsScanned,
     fastCompleted,
     fastBlockedBySingle,
     fastBlockedBySingleRatio: fastCompleted

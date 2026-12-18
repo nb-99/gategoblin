@@ -48,6 +48,8 @@ export function project(
         { action: "*", resource: "*", effect: "deny" },
         { action: "read", resource: "sample.txt", effect: "allow" },
         { action: "read", resource: "corrected.txt", effect: "ask" },
+        { action: "glob", resource: "record-*.txt", effect: "allow" },
+        { action: "grep", resource: "number .+", effect: "allow" },
         { action: "lookup", resource: "*", effect: "allow" },
       ],
       model: "fixture/chat",

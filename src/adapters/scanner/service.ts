@@ -3,6 +3,7 @@ import type { ScanTiming } from "../../diagnostics.ts";
 import {
   decide,
   decideAction,
+  MAX_FIELDS,
   type ScreeningDecision,
 } from "../../protection/screen.ts";
 import {
@@ -22,8 +23,6 @@ import {
 const capacity = 32;
 const byteBudget = 32 * 1024 * 1024;
 const attemptMs = 5000;
-export const MAX_ATTACHMENTS = 32;
-export const MAX_FIELDS = 1 + MAX_ATTACHMENTS * 3;
 export const DEFAULT_TIMEOUT_MS = 15_000;
 const marker =
   "ghp_" + createHash("sha256").update("readiness").digest("hex").slice(0, 36);
@@ -80,6 +79,7 @@ function timing(outcome: ScanTiming["outcome"]): ScanTiming {
     scanMs: 0,
     recoveryMs: 0,
     largestBlockerMs: 0,
+    fieldsScanned: 0,
     attempts: 0,
     outcome,
   };
@@ -256,10 +256,20 @@ export function createScanner(options: Options) {
         // Retain offsets only. The last scan supplies all bytes for rendering.
         const individual: (readonly ByteSpan[])[] = [];
         let count = 0;
+        let scanned = 0;
         for (const field of inputs) {
-          const spans =
-            inputs.length > 1 && field ? (await current.scan(field)).spans : [];
-          if (current !== helper || request !== queue[0]) return;
+          let spans: readonly ByteSpan[] = [];
+          if (inputs.length > 1 && field) {
+            spans = (await current.scan(field)).spans;
+            if (current !== helper || request !== queue[0]) return;
+            // A retry visits the same fields in order. Count the longest
+            // completed prefix, even if the retry stops earlier.
+            scanned++;
+            request.timing.fieldsScanned = Math.max(
+              request.timing.fieldsScanned,
+              scanned,
+            );
+          }
           count += spans.length;
           if (count > MAX_SPANS) break;
           individual.push(spans);
@@ -268,6 +278,8 @@ export function createScanner(options: Options) {
         else {
           const combined = await current.scan(inputs.join("\n"));
           if (current !== helper || request !== queue[0]) return;
+          if (inputs.length === 1 && inputs[0])
+            request.timing.fieldsScanned = 1;
           // Revocation applies until settlement. Do not yield after reading trust.
           result = renderFields(inputs, individual, combined, options.trust);
           if (use === "arguments" && result.kind !== "failed")
@@ -277,6 +289,7 @@ export function createScanner(options: Options) {
         const input = inputs[0]!;
         const findings = await current.scan(input);
         if (current !== helper || request !== queue[0]) return;
+        if (input) request.timing.fieldsScanned = 1;
         result = decide(use, input, render(input, findings, options.trust));
       }
     } catch {

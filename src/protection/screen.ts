@@ -1,5 +1,9 @@
 type Use = "content" | "action";
 
+// Bound the standalone scans in one queue turn. A default 100-row grep
+// can need over 300 fields for paths, lines and distinct matched strings.
+export const MAX_FIELDS = 512;
+
 export type ScreeningDecision =
   | { kind: "clean"; text: string }
   | { kind: "redacted"; text: string }

@@ -1,12 +1,9 @@
 import type { Plugin } from "@opencode/plugin";
 import type { ToolHooks } from "@opencode/plugin/promise/tool";
 import { isProxy } from "node:util/types";
+import { MAX_FIELDS } from "../../protection/screen.ts";
 import type { FieldDecision } from "../scanner/findings.ts";
-import {
-  type createScanner,
-  DEFAULT_TIMEOUT_MS,
-  MAX_FIELDS,
-} from "../scanner/service.ts";
+import { type createScanner, DEFAULT_TIMEOUT_MS } from "../scanner/service.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
 import { jsonSnapshot, MAX_JSON_VALUES } from "./tool-json.ts";
 

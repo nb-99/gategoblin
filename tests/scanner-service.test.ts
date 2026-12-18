@@ -156,12 +156,19 @@ test("invalid later fields and oversized batches never start a scan", async () =
   for (const fields of [
     ["prompt", "valid", "\ud800"],
     ["é", "a".repeat(MAX_INPUT_BYTES - 2)],
+    Array<string>(513).fill("x"),
   ]) {
     const pending = r.scanner.screenFields(fields);
     expect(r.calls).toHaveLength(0);
     expect((await pending).kind).toBe("failed");
   }
-  expect(r.events.map((event) => event.attempts)).toEqual([0, 0]);
+  expect(
+    r.events.map((event) => [event.attempts, event.fieldsScanned]),
+  ).toEqual([
+    [0, 0],
+    [0, 0],
+    [0, 0],
+  ]);
 });
 
 test("a batch holds one FIFO turn and retries every field together", async () => {
@@ -181,6 +188,7 @@ test("a batch holds one FIFO turn and retries every field together", async () =>
   expect(await batch).toEqual({ kind: "clean", fields: ["prompt", "body"] });
   expect((await next).kind).toBe("clean");
   expect(r.events.map((e) => e.attempts)).toEqual([2, 1]);
+  expect(r.events.map((e) => e.fieldsScanned)).toEqual([2, 1]);
   expect(r.events[1]!.largestBlockerMs).toBe(40);
 });
 
@@ -202,6 +210,26 @@ test("a cancelled batch cannot continue on a replacement helper", async () => {
   expect((await next).kind).toBe("clean");
   expect(r.calls.map((c) => c.input)).toEqual(["a", "b", "next"]);
   expect(r.events.map((e) => e.outcome)).toEqual(["cancelled", "clean"]);
+  expect(r.events.map((e) => e.fieldsScanned)).toEqual([1, 1]);
+});
+
+test("an interrupted retry retains completed fields without counting skipped empty slots", async () => {
+  await using r = rig();
+  const pending = r.scanner.screenArguments(["first", "", "second", "third"]);
+  await r.advance(0);
+  await r.complete(1);
+  await r.complete(1);
+  r.calls.at(-1)!.reply.reject(new Error("lost"));
+  await r.advance(100);
+  r.calls.at(-1)!.reply.reject(new Error("lost"));
+  expect((await pending).kind).toBe("failed");
+  expect(r.calls.map((c) => c.input)).toEqual([
+    "first",
+    "second",
+    "third",
+    "first",
+  ]);
+  expect(r.events[0]).toMatchObject({ attempts: 2, fieldsScanned: 2 });
 });
 
 test("notices explain blocked deliveries even when the display throws", async () => {
@@ -281,6 +309,7 @@ for (const blockers of [1, 10]) {
     expect(r.events.at(-1)).toEqual({
       outcome: "clean",
       attempts: 1,
+      fieldsScanned: 1,
       queueMs: 100,
       largestBlockerMs: 100 / blockers,
       scanMs: 2,
@@ -314,6 +343,7 @@ test("one blocker spans both attempts, excluding recovery and time before arriva
     {
       outcome: "clean",
       attempts: 2,
+      fieldsScanned: 1,
       queueMs: 0,
       largestBlockerMs: 0,
       scanMs: 60,
@@ -322,6 +352,7 @@ test("one blocker spans both attempts, excluding recovery and time before arriva
     {
       outcome: "clean",
       attempts: 1,
+      fieldsScanned: 1,
       queueMs: 40,
       largestBlockerMs: 40,
       scanMs: 2,
@@ -330,6 +361,7 @@ test("one blocker spans both attempts, excluding recovery and time before arriva
     {
       outcome: "clean",
       attempts: 1,
+      fieldsScanned: 1,
       queueMs: 32,
       largestBlockerMs: 30,
       scanMs: 1,
@@ -441,6 +473,7 @@ test("a retry shares the original deadline and cannot deliver a late success", a
     {
       outcome: "expired",
       attempts: 2,
+      fieldsScanned: 0,
       queueMs: 0,
       scanMs: 5010,
       recoveryMs: 100,

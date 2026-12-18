@@ -16,6 +16,7 @@ const makeTiming = (overrides?: Partial<ScanTiming>): ScanTiming => ({
   recoveryMs: 0,
   largestBlockerMs: 1,
   attempts: 1,
+  fieldsScanned: overrides?.attempts === 0 ? 0 : 1,
   outcome: "clean",
   ...overrides,
 });
@@ -45,6 +46,7 @@ test("validates allowlisted fields and rejects unapproved fields and synthetic m
       expect(valid).not.toBeNull();
       expect(Object.keys(valid!).sort()).toEqual([
         "attempts",
+        "fieldsScanned",
         "largestBlockerMs",
         "outcome",
         "queueMs",
@@ -64,6 +66,11 @@ test("validates allowlisted fields and rejects unapproved fields and synthetic m
     { ...makeTiming(), [sym]: syntheticMarkers[1] },
     { ...makeTiming(), outcome: syntheticMarkers[2] },
     { ...makeTiming(), attempts: 3 },
+    { ...makeTiming(), attempts: 0, fieldsScanned: 1 },
+    ...[-1, 1.5, 513, syntheticMarkers[0]].map((fieldsScanned) => ({
+      ...makeTiming(),
+      fieldsScanned,
+    })),
     { ...makeTiming(), queueMs: -1 },
     { ...makeTiming(), scanMs: Number.NaN },
     { ...makeTiming(), recoveryMs: Number.POSITIVE_INFINITY },
@@ -121,6 +128,7 @@ test("summarizes fast completed scans blocked by one request separately from mul
       scanMs: 2,
       queueMs: 100,
       largestBlockerMs: 100,
+      fieldsScanned: 512,
       outcome: "redacted",
     }),
     makeTiming({
@@ -163,6 +171,9 @@ test("summarizes fast completed scans blocked by one request separately from mul
     completed: 5,
     incomplete: 2,
     neverRan: 1,
+    fieldCountSamples: 7,
+    totalFieldsScanned: 517,
+    maxFieldsScanned: 512,
     fastCompleted: 4,
     fastBlockedBySingle: 1,
     fastBlockedBySingleRatio: 0.25,

@@ -144,7 +144,7 @@ export default {
             };
           if (text === "Too many blocks")
             return {
-              content: Array.from({ length: 98 }, () => ({
+              content: Array.from({ length: 512 }, () => ({
                 type: "text" as const,
                 text: "Excess block",
               })),
