@@ -37,6 +37,12 @@ failures. Record the outcome, attempt count and these durations:
   request's active attempts. Count only the overlap with this request's wait.
   This is part of queue time, not an additional delay.
 
+Record how many nonempty fields the helper finished checking. Count each
+field once per request, including partial work. Retries and the combined
+verification pass add no extra fields. A field-limit rejection records zero
+fields and zero attempts. This lets operators compare batch size with scan
+time without recording field names or values.
+
 Keep records in memory by default. Require explicit opt-in for bounded local
 history. Persist no payloads, paths or session identifiers. For [#12](https://github.com/nb-99/gategoblin/issues/12),
 keep at most 90 days or 1,000,000 records per instance, whichever limit

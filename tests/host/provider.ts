@@ -8,7 +8,11 @@ export function reply(read: boolean) {
   );
 }
 
-export function completion(call?: { name: string; id: string; input: object }) {
+export function completion(call?: {
+  name: string;
+  id: string;
+  input: object | string;
+}) {
   const delta = call
     ? {
         tool_calls: [
@@ -18,7 +22,10 @@ export function completion(call?: { name: string; id: string; input: object }) {
             type: "function",
             function: {
               name: call.name,
-              arguments: JSON.stringify(call.input),
+              arguments:
+                typeof call.input === "string"
+                  ? call.input
+                  : JSON.stringify(call.input),
             },
           },
         ],

@@ -12,6 +12,10 @@ type Scanner = Pick<
   "screenFields" | "screenArguments" | "recordFieldLimit"
 >;
 
+function blockFields(count: number) {
+  return count > 1 ? count + 1 : count;
+}
+
 function remainingBytes(blocks: readonly string[]) {
   let remaining = MAX_INPUT_BYTES;
   for (const text of blocks) {
@@ -33,7 +37,7 @@ export async function screenBlocks(
 ): Promise<FieldDecision> {
   const count = blocks.length;
   if (!count) return { kind: "failed" };
-  if (count + related.length + (count > 1 ? 1 : 0) > MAX_FIELDS) {
+  if (blockFields(count) + related.length > MAX_FIELDS) {
     scanner.recordFieldLimit();
     return { kind: "failed" };
   }
@@ -89,9 +93,15 @@ export async function registerToolScreening(
   scanner: Scanner,
 ) {
   const unverified =
-    "GateGoblin could not verify the tool arguments. Check the scanner and revise the request.";
-  function snapshot<T>(value: T, budget = MAX_INPUT_BYTES) {
-    return jsonSnapshot(value, budget, scanner.recordFieldLimit);
+    "GateGoblin could not verify the tool call. Check the scanner and revise the request.";
+  // Reserve the name or terminal text, plus the LF before the JSON fields.
+  function snapshot<T>(value: T, remaining: number, reserved = 1) {
+    return jsonSnapshot(
+      value,
+      remaining - 1,
+      MAX_FIELDS - reserved,
+      scanner.recordFieldLimit,
+    );
   }
 
   async function checkCall(event: ToolHooks["execute.before"]) {
@@ -99,14 +109,17 @@ export async function registerToolScreening(
     if (event.codemode) return "Use a direct tool call instead of Code Mode.";
     // OpenCode owns repair and decoding. Its repair notes can depend on the
     // identity of event.input, so use the snapshot only for screening.
-    const input = snapshot(event.input);
+    const name = event.tool;
+    if (typeof name !== "string") return unverified;
+    const input = snapshot(event.input, remainingBytes([name]));
     if (!input)
-      return `Use plain JSON with at most ${MAX_JSON_VALUES} values and ${MAX_FIELDS - 1} distinct nonempty keys and strings. Limit the combined JSON and decoded text to 8 MiB.`;
-    const checked = await scanner.screenArguments(input.fields, {
+      return `Use plain JSON with at most ${MAX_JSON_VALUES} values and ${MAX_FIELDS - 2} distinct nonempty keys and strings. Limit the tool name, JSON and decoded text to 8 MiB.`;
+    // OpenCode can echo an unknown name in an error without execute.after.
+    const checked = await scanner.screenArguments([...input.fields, name], {
       timeoutMs: deadline - performance.now(),
     });
     if (checked.kind === "withheld")
-      return "Revise the tool arguments to remove flagged values.";
+      return "Revise the tool name or arguments to remove flagged values.";
     return checked.kind === "clean" ? undefined : unverified;
   }
 
@@ -138,7 +151,7 @@ export async function registerToolScreening(
         const related =
           metadata === undefined
             ? []
-            : snapshot({ metadata }, remaining - 1)?.fields;
+            : snapshot({ metadata }, remaining)?.fields;
         if (!related) return;
         const result = await screenBlocks(scanner, texts, related, deadline);
         if (result.kind !== "failed")
@@ -156,7 +169,7 @@ export async function registerToolScreening(
       const count = Array.isArray(blocks) ? blocks.length : 0;
       if (!count) return;
       // Multiple blocks also require a field for their concatenation.
-      if (count >= MAX_FIELDS) return scanner.recordFieldLimit();
+      if (blockFields(count) > MAX_FIELDS) return scanner.recordFieldLimit();
       const texts: string[] = [];
       for (let i = 0; i < count; i++) {
         const block = blocks[i];
@@ -177,7 +190,8 @@ export async function registerToolScreening(
                 ...(metadata !== undefined && { metadata }),
                 ...(output !== undefined && { output }),
               },
-              remaining - 1,
+              remaining,
+              blockFields(count),
             );
       if (!extra) return;
       const result = await screenBlocks(scanner, texts, extra.fields, deadline);

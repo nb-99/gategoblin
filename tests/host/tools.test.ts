@@ -76,6 +76,7 @@ async function verifyReplay(
 
 type Case = {
   recordId: string;
+  call?: { name: string; input: object | string };
   extraArgs?: Record<string, unknown>;
   expectedInput?: Record<string, unknown>;
   text: string;
@@ -168,11 +169,14 @@ async function verifyTools(
       return completion(
         requests.length === 1
           ? {
-              name: sample.deniedRead ? "read" : "lookup",
               id: `lookup_${index}`,
-              input: sample.deniedRead
-                ? { path: sample.recordId }
-                : { recordId: sample.recordId, ...sample.extraArgs },
+              ...(sample.call ??
+                (sample.deniedRead
+                  ? { name: "read", input: { path: sample.recordId } }
+                  : {
+                      name: "lookup",
+                      input: { recordId: sample.recordId, ...sample.extraArgs },
+                    })),
             }
           : undefined,
       );
@@ -386,6 +390,13 @@ test("installed tool screening protects execution, client events, history and re
   const encodedNote = JSON.stringify({ note: `token = "${contextual}"` });
   await verifyTools([
     {
+      recordId: "unknown",
+      call: { name: unsafe, input: {} },
+      blocked: true,
+      error: true,
+      text: "Revise the tool name or arguments to remove flagged values.",
+    },
+    {
       recordId: "glpat-example",
       text: "café ghp_example",
       provider: "café \nghp_example",
@@ -412,7 +423,7 @@ test("installed tool screening protects execution, client events, history and re
       extraArgs: { options: encodedNote },
       blocked: true,
       error: true,
-      text: "Revise the tool arguments to remove flagged values.",
+      text: "Revise the tool name or arguments to remove flagged values.",
     },
     {
       recordId: "repeat",
@@ -475,7 +486,7 @@ test("installed tool screening protects execution, client events, history and re
         recordId,
         blocked: true,
         error: true,
-        text: "Revise the tool arguments to remove flagged values.",
+        text: "Revise the tool name or arguments to remove flagged values.",
       }),
     ),
   ]);
@@ -488,7 +499,7 @@ test("malformed scanner replies block execution or withhold terminal results and
         recordId: "a".repeat(auth.length),
         blocked: true,
         error: true,
-        text: "GateGoblin could not verify the tool arguments. Check the scanner and revise the request.",
+        text: "GateGoblin could not verify the tool call. Check the scanner and revise the request.",
       },
       { recordId: "result", response: auth, text: withheld },
       { recordId: "failure", response: auth, text: withheld, error: true },
@@ -505,9 +516,19 @@ test("malformed scanner replies block execution or withhold terminal results and
   );
 }, 60000);
 
-test("GateGoblin can refuse an earlier hook's accessor but cannot intercept its rejection", async () => {
+test("parser and earlier hook errors bypass screening, but an earlier accessor is refused", async () => {
+  const malformed = `{"recordId":"${unsafe}"`;
   await verifyTools(
     [
+      // A parser failure bypasses even the fixture's rejecting before hook.
+      {
+        recordId: "malformed",
+        call: { name: "lookup", input: malformed },
+        provider: unsafe,
+        blocked: true,
+        error: true,
+        text: `The tool input could not be parsed as JSON, so the call was not executed. Reissue the call with valid JSON arguments.\n\nInput excerpt (first ${malformed.length} of ${malformed.length} characters):\n${malformed}`,
+      },
       // OpenCode 2.5.0 skips GateGoblin entirely on an earlier rejection.
       { recordId: "early", blocked: true, error: true, text: unsafe },
       {
@@ -515,7 +536,7 @@ test("GateGoblin can refuse an earlier hook's accessor but cannot intercept its 
         blocked: true,
         error: true,
         absent: unsafe,
-        text: "Use plain JSON with at most 65536 values and 511 distinct nonempty keys and strings. Limit the combined JSON and decoded text to 8 MiB.",
+        text: "Use plain JSON with at most 65536 values and 510 distinct nonempty keys and strings. Limit the tool name, JSON and decoded text to 8 MiB.",
       },
     ],
     "early",
@@ -534,7 +555,7 @@ test("OpenCode can transform clean hook input but flagged calls never execute", 
         recordId: unsafe,
         blocked: true,
         error: true,
-        text: "Revise the tool arguments to remove flagged values.",
+        text: "Revise the tool name or arguments to remove flagged values.",
       },
     ],
     "transform",

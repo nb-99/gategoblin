@@ -223,15 +223,16 @@ test("the tool hook screens input without reading the definition or replacing th
       [{ codemode: true }, "Use a direct tool call instead of Code Mode."],
       [
         {
+          tool: "read",
           get input() {
             throw new Error(fixture);
           },
         },
-        "GateGoblin could not verify the tool arguments. Check the scanner and revise the request.",
+        "GateGoblin could not verify the tool call. Check the scanner and revise the request.",
       ],
       [
-        { input: { path: fixture } },
-        "Revise the tool arguments to remove flagged values.",
+        { tool: "read", input: { path: fixture } },
+        "Revise the tool name or arguments to remove flagged values.",
       ],
     ] as const) {
       const failure = await before(event).catch((error: unknown) => error);
@@ -292,6 +293,16 @@ test("oversized tool snapshots report one field-limit rejection without scanning
   const scanner = createScanner({ binary, diagnostics });
   try {
     await registerToolScreening(tool as Tool, scanner);
+    const before = hooks.get("execute.before")!;
+    const input = Array.from({ length: 510 }, (_, i) => `item${i}`);
+    await before({ tool: "lookup", input });
+    const refusal = await before({
+      tool: "lookup",
+      input: [...input, "extra"],
+    }).catch((error: unknown) => error);
+    expect(
+      refusal instanceof Error && refusal.message.includes("510 distinct"),
+    ).toBeTrue();
     const output = Array.from({ length: 100 }, (_, i) => ({
       path: `record-${i}.txt`,
       text: `number ${i}`,
@@ -304,6 +315,8 @@ test("oversized tool snapshots report one field-limit rejection without scanning
     await hooks.get("execute.after")!(event);
     expect(event.result.content).toContain("GateGoblin withheld");
     expect(diagnostics.snapshot()).toMatchObject([
+      { outcome: "clean", attempts: 1, fieldsScanned: 512 },
+      { outcome: "field-limit", attempts: 0, fieldsScanned: 0 },
       { outcome: "field-limit", attempts: 0, fieldsScanned: 0 },
     ]);
   } finally {
