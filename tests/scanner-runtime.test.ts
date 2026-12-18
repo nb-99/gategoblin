@@ -408,10 +408,48 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
         ),
       );
       expect((await deliver(benign)) === JSON.stringify(benign)).toBeTrue();
+      for (const source of [
+        String.raw`/[\ud800-\udbff]$/`,
+        JSON.stringify({ sample: "\ud800" }),
+      ]) {
+        const body = scalar(source);
+        if ((await deliver(body)) !== JSON.stringify(body))
+          wrong.push("surrogate control");
+      }
+      for (const escape of ["\\n", "\\\\n"]) {
+        if (
+          (await deliver(scalar(`first${escape}${fixture}; last`))) !==
+          JSON.stringify(scalar(`first${escape}[REDACTED]; last`))
+        )
+          wrong.push("escaped control");
+      }
+      const summary = (text: string) => ({
+        type: "reasoning",
+        summary: [{ type: "summary_text", text }],
+      });
+      // The escape's letter begins a repeat visible only in the source.
+      const rawToken = "n" + token.slice(1);
+      const hidden = `\n${rawToken.slice(1)}`;
+      const rawRepeat = (note: string) => ({
+        input: `token = "${rawToken}"`,
+        note,
+      });
       const blocked = {
-        escapedLog: scalar(
-          `log: ${JSON.stringify({ note: `token = "${token}"` })}`,
-        ),
+        reasoningPair: {
+          input: [summary(fixture.slice(0, 12)), summary(fixture.slice(12))],
+        },
+        reasoningReply: {
+          input: [
+            summary(fixture.slice(0, 12)),
+            message(fixture.slice(12), true),
+          ],
+        },
+        restored: rawRepeat(JSON.stringify({ hidden, fixture })),
+        padded: rawRepeat(`  ${JSON.stringify(`${hidden} ${fixture}`)} `),
+        exponent: {
+          input: `password = "${83492576123049}"`,
+          note: `{"n":${83492576123049}e30}`,
+        },
         transcript: scalar(
           JSON.stringify({
             messages: [
@@ -420,22 +458,15 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
             ],
           }),
         ),
-        quotedRun: {
-          input: [
-            message(assignment.slice(0, 5), true),
-            message(assignment.slice(5), true),
-          ],
-        },
-        quotedBlocks: {
-          messages: [
-            {
-              role: "tool",
-              content: [assignment.slice(0, 5), assignment.slice(5)].map(
-                (text) => ({ type: "text", text }),
-              ),
-            },
-          ],
-        },
+        decodedOnly: call(
+          incomplete.replace(
+            token,
+            Array.from(
+              token,
+              (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+            ).join(""),
+          ),
+        ),
         numeric: {
           messages: [message(`password = "${83492576123049}"`, true)],
           tools: [
@@ -457,14 +488,13 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
             },
           ],
         },
-        incomplete: call(incomplete),
-        excerpt: scalar(excerpt),
-        outputExcerpt: {
-          input: [
+        quotedBlocks: {
+          messages: [
             {
-              type: "function_call_output",
-              call_id: "call_1",
-              output: [{ type: "input_text", text: excerpt }],
+              role: "tool",
+              content: [assignment.slice(0, 16), assignment.slice(16)].map(
+                (text) => ({ type: "text", text }),
+              ),
             },
           ],
         },
@@ -511,6 +541,44 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
       };
       for (const [label, body] of Object.entries(blocked))
         if ((await deliver(body)) !== undefined) wrong.push(label);
+      const consistent = {
+        escapedLog: scalar(
+          `log: ${JSON.stringify({ note: `token = "${token}"` })}`,
+        ),
+        quotedRun: {
+          input: [
+            message(assignment.slice(0, 5), true),
+            message(assignment.slice(5), true),
+          ],
+        },
+        quotedBlocks: {
+          messages: [
+            {
+              role: "tool",
+              content: [assignment.slice(0, 5), assignment.slice(5)].map(
+                (text) => ({ type: "text", text }),
+              ),
+            },
+          ],
+        },
+        incomplete: call(incomplete),
+        excerpt: scalar(excerpt),
+        outputExcerpt: {
+          input: [
+            {
+              type: "function_call_output",
+              call_id: "call_1",
+              output: [{ type: "input_text", text: excerpt }],
+            },
+          ],
+        },
+      };
+      for (const [label, body] of Object.entries(consistent))
+        if (
+          (await deliver(body)) !==
+          JSON.stringify(body).replace(token, "[REDACTED]")
+        )
+          wrong.push(label);
       const formatted = call(
         JSON.stringify([{ name: 'a:b "quoted"' }, { name: "c:d" }], null, 2),
       );

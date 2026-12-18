@@ -65,12 +65,7 @@ function textBlock(value: unknown): value is { text: string } {
 type ReplyPart = { text: string; replace: (text: string) => void };
 
 function assistantText(message: object): ReplyPart[] {
-  if (
-    !("role" in message) ||
-    message.role !== "assistant" ||
-    !("content" in message)
-  )
-    return [];
+  if (!("content" in message)) return [];
   const { content } = message;
   if (typeof content === "string")
     return [
@@ -90,25 +85,45 @@ function assistantText(message: object): ReplyPart[] {
   }));
 }
 
-// Reasoning can separate commentary and the final answer within one reply.
-// A user message or a tool call still ends the run.
-function assistantRuns(messages: unknown) {
-  const runs: ReplyPart[][] = [];
-  if (!Array.isArray(messages)) return runs;
-  let run: ReplyPart[] | undefined;
+// Check both the visible reply and the sequence including reasoning summaries.
+// Only the visible reply supports splitting a replacement across live items.
+function assistantRuns(
+  messages: unknown,
+  onReply: (run: ReplyPart[]) => void,
+  onSummary: (texts: string[]) => void,
+) {
+  if (!Array.isArray(messages)) return;
+  let reply: ReplyPart[] = [];
+  let combined: string[] = [];
+  let messagesWithText = 0;
+  function finish() {
+    if (messagesWithText > 1) onReply(reply);
+    if (combined.length > reply.length && combined.length > 1)
+      onSummary(combined);
+    reply = [];
+    combined = [];
+    messagesWithText = 0;
+  }
   for (const message of messages as unknown[]) {
     if (!message || typeof message !== "object") {
-      run = undefined;
+      finish();
       continue;
     }
-    if ("type" in message && message.type === "reasoning") continue;
+    if ("type" in message && message.type === "reasoning") {
+      if ("summary" in message && Array.isArray(message.summary))
+        for (const part of message.summary as unknown[])
+          if (textBlock(part)) combined.push(part.text);
+      continue;
+    }
+    if (!("role" in message) || message.role !== "assistant") {
+      finish();
+      continue;
+    }
     const blocks = assistantText(message);
-    if (!blocks.length) {
-      if (!("role" in message) || message.role !== "assistant") run = undefined;
-    } else if (!run) run = blocks;
-    else {
-      if (runs.at(-1) !== run) runs.push(run);
-      run.push(...blocks);
+    if (blocks.length) messagesWithText++;
+    for (const part of blocks) {
+      reply.push(part);
+      combined.push(part.text);
     }
     // Chat Completions can attach a call to the last text of a reply.
     if (
@@ -117,9 +132,9 @@ function assistantRuns(messages: unknown) {
         message.tool_calls.length) ||
       ("function_call" in message && message.function_call)
     )
-      run = undefined;
+      finish();
   }
-  return runs;
+  finish();
 }
 
 // With one unambiguous replacement, preserve the original item boundaries
@@ -171,6 +186,13 @@ function memberCount(json: string) {
   return count;
 }
 
+function decodeEscapes(text: string) {
+  return text.replace(
+    /\\(?:["\\/bfnrt]|u[\da-fA-F]{4})/g,
+    (escape) => JSON.parse(`"${escape}"`) as string,
+  );
+}
+
 // Tool-call history can contain a JSON string inside another JSON string.
 // Keep the wire representation and its decoded views in the same scan so
 // contextual hits also cover copies elsewhere in the request.
@@ -181,25 +203,35 @@ function requestViews(wire: string) {
   )
     throw new Error(refusal);
   const encoded = new Map<string, unknown>();
-  const readOnly = new Set<string>();
+  const fragments = new Map<string, string>();
   const numbers = new Set<number>();
   const groups: string[][] = [];
   const runs: ReplyPart[][] = [];
   const joined: string[] = [];
   let remaining = MAX_INPUT_BYTES;
   let values = MAX_JSON_VALUES;
+  function group(texts: string[]) {
+    if (texts.length < 2) return;
+    groups.push(texts);
+    joined.push(texts.join(""));
+  }
   function inspect(this: unknown, key: string, item: unknown): unknown {
     if (--values < 0) throw new Error(refusal);
     if (typeof item === "number") numbers.add(item);
     if (key === "input" || key === "messages") {
-      for (const run of assistantRuns(item)) {
-        const texts = run.map((part) => part.text);
-        joined.push(texts.join(""));
-        // Only the outer request has live message parts to edit. Nested
-        // transcripts must agree with their independently edited fields.
-        if (this === value) runs.push(run);
-        else groups.push(texts);
-      }
+      assistantRuns(
+        item,
+        (run) => {
+          const texts = run.map((part) => part.text);
+          // Only the outer request has live message parts to edit. Nested
+          // transcripts must agree with their independently edited fields.
+          if (this === value) {
+            runs.push(run);
+            joined.push(texts.join(""));
+          } else group(texts);
+        },
+        group,
+      );
     }
     if (
       (key === "content" || key === "output" || key === "summary") &&
@@ -209,10 +241,7 @@ function requestViews(wire: string) {
       const texts = (item as unknown[])
         .filter(textBlock)
         .map((block) => block.text);
-      if (texts.length > 1) {
-        groups.push(texts);
-        joined.push(texts.join(""));
-      }
+      group(texts);
     }
     decode(key);
     if (typeof item === "string") decode(item);
@@ -243,15 +272,12 @@ function requestViews(wire: string) {
   // Logs and parser excerpts can contain escaped text without being JSON
   // documents. Decode complete escapes for detection only.
   function inspectFragment(text: string) {
-    while (text.includes("\\")) {
+    while (text.includes("\\") && !fragments.has(text)) {
       remaining -= Buffer.byteLength(text);
       if (remaining < 0 || --values < 0) throw new Error(refusal);
-      const decoded = text.replace(
-        /\\(?:["\\/bfnrt]|u[\da-fA-F]{4})/g,
-        (escape) => JSON.parse(`"${escape}"`) as string,
-      );
-      if (decoded === text || readOnly.has(decoded)) return;
-      readOnly.add(decoded);
+      const decoded = decodeEscapes(text);
+      if (decoded === text) return;
+      fragments.set(text, decoded);
       text = decoded;
     }
   }
@@ -270,14 +296,21 @@ function requestViews(wire: string) {
   for (const text of joined) decode(text);
   // Keep contextual repeats in numeric literals visible even after their
   // assignment is removed. Never replace a JSON number with a string.
-  if (numbers.size) readOnly.add([...numbers].join("\n"));
+  const numeric = [...numbers].join("\n");
   return {
     value,
     encoded,
     groups,
     runs,
-    readOnly,
-    views: [value, ...encoded.values(), ...joined, ...readOnly],
+    numeric,
+    fragments,
+    views: [
+      value,
+      ...encoded.values(),
+      ...joined,
+      ...new Set(fragments.values()),
+      ...(numeric ? [numeric] : []),
+    ],
   };
 }
 
@@ -287,7 +320,7 @@ async function scan(
   deadline: number,
   signal?: AbortSignal,
 ) {
-  const { value, encoded, groups, runs, views, readOnly } = requestViews(wire);
+  const { views, ...request } = requestViews(wire);
   const snapshot = jsonSnapshot(
     views,
     MAX_INPUT_BYTES,
@@ -295,13 +328,15 @@ async function scan(
     scanner.recordFieldLimit,
   );
   if (!snapshot) throw new Error(refusal);
-  const { fields } = snapshot;
+  // A literal surrogate escape in sample code need not represent a Unicode
+  // scalar. Normalize only scanner fields, never the original wire text.
+  const fields = snapshot.fields.map((field) => field.toWellFormed());
   const result = await scanner.screenRequestFields(fields, {
     ...(signal && { signal }),
     timeoutMs: deadline - performance.now(),
   });
   if (result.kind === "failed") throw new Error(refusal);
-  return { value, encoded, groups, runs, fields, result, readOnly };
+  return { ...request, fields, originalFields: snapshot.fields, result };
 }
 
 async function screenRequest(
@@ -310,23 +345,28 @@ async function screenRequest(
   deadline = performance.now() + DEFAULT_TIMEOUT_MS,
   signal?: AbortSignal,
 ) {
-  const { value, encoded, groups, runs, fields, result, readOnly } = await scan(
-    scanner,
-    wire,
-    deadline,
-    signal,
-  );
+  const {
+    value,
+    encoded,
+    groups,
+    runs,
+    fields,
+    originalFields,
+    result,
+    numeric,
+    fragments,
+  } = await scan(scanner, wire, deadline, signal);
   if (result.kind === "clean") return wire;
 
   // Only edit string values. An affected key or a context-only finding that
   // cannot be mapped back safely must not survive the final verification.
   const edits = new Map<string, string>();
   for (let i = 1; i < fields.length; i++)
-    if (fields[i] !== result.fields[i])
+    if (fields[i] !== result.fields[i]) {
+      if (fields[i] !== originalFields[i]) throw new Error(refusal);
       edits.set(fields[i]!, result.fields[i]!);
-  if (!edits.size) throw new Error(refusal);
-  for (const fragment of readOnly)
-    if (edits.has(fragment)) throw new Error(refusal);
+    }
+  if (!edits.size || edits.has(numeric)) throw new Error(refusal);
   function replace(key: string, item: unknown, protocol = true): unknown {
     if (edits.has(key)) throw new Error(refusal);
     if (typeof item !== "string" || !edits.has(item)) return item;
@@ -353,6 +393,13 @@ async function screenRequest(
     const next = JSON.stringify(doc, (key, item: unknown) =>
       replace(key, item, false),
     );
+    // Never overwrite a raw finding with a reconstruction that only reflects
+    // decoded findings. Check raw edits even when the decoded value was clean.
+    const raw = edits.get(source);
+    if (raw !== undefined) {
+      if (JSON.stringify(JSON.parse(raw)) !== next) throw new Error(refusal);
+      continue;
+    }
     if (original === next) continue;
     if (original === source) edits.set(source, next);
     else if (typeof doc === "string") {
@@ -364,13 +411,15 @@ async function screenRequest(
           next +
           source.slice(source.lastIndexOf('"') + 1),
       );
-    } else {
-      // A formatted example is ordinary text. Keep its whitespace and number
-      // spellings when the raw edit also satisfies every decoded edit.
-      const text = edits.get(source);
-      if (!text || JSON.stringify(JSON.parse(text)) !== next)
-        throw new Error(refusal);
-    }
+    } else throw new Error(refusal);
+  }
+  for (const [source, decoded] of fragments) {
+    const expected = edits.get(decoded);
+    if (
+      expected !== undefined &&
+      decodeEscapes(edits.get(source) ?? source) !== expected
+    )
+      throw new Error(refusal);
   }
   // Redacting an assignment can remove the only evidence that a split copy
   // is sensitive. Require the original joined finding to survive reconstruction.
