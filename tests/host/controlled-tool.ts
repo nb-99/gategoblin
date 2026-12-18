@@ -38,6 +38,12 @@ export default {
       });
     } else {
       await ctx.tool.hook("execute.after", (event) => {
+        if (event.status === "completed" && event.result.metadata?.indexed)
+          Object.defineProperty(event.result.content, Symbol.iterator, {
+            value() {
+              throw new Error("Unexpected result iteration");
+            },
+          });
         if (event.status === "completed" && event.result.metadata?.opaque)
           Object.defineProperty(event.result, "content", {
             get() {
@@ -121,6 +127,8 @@ export default {
           });
           const text = await response.text();
           if (!response.ok) throw new Error(text);
+          if (text === "Indexed result")
+            return { content: `detail: ${auth}`, metadata: { indexed: true } };
           if (text === "Opaque result")
             return { content: auth, metadata: { opaque: true } };
           if (text === "Attachment")
