@@ -306,6 +306,10 @@ after it. GateGoblin cannot see secrets created by a later decoder. OpenCode
 can also store and resend the original call, even when execution was blocked.
 Screening outgoing requests is [#18](https://github.com/nb-99/gategoblin/issues/18).
 
+Use plugins that finish all argument edits before their hooks return. An
+earlier plugin can still change a nested value through a retained reference
+while GateGoblin scans. Listing GateGoblin last cannot prevent that change.
+
 Disable other plugins whose tool hooks can throw or reject with unscreened
 text. If an earlier `execute.before` hook rejects, OpenCode skips the remaining
 hooks and `execute.after`. Even with GateGoblin last, the error can reach the
