@@ -326,6 +326,14 @@ test("installed tool screening protects execution, client events, history and re
     },
     { recordId: "missing", text: "Record not found", error: true },
     { recordId: "nested", text: "Nested failure", error: true },
+    { recordId: "opaque", text: "Opaque failure", error: true },
+    { recordId: "opaque-result", response: "Opaque result", text: withheld },
+    {
+      recordId: "opaque-meta",
+      response: "Opaque metadata",
+      text: withheld,
+      error: true,
+    },
     {
       recordId: "file",
       response: "Attachment",
