@@ -293,7 +293,10 @@ marker to the provider and stored it in history unchanged.
 ### Tool execution and results
 
 On OpenCode 2.5.0, use direct local tools with JSON arguments, terminal text
-results and no live progress. List GateGoblin last in `plugins`. The
+results and no live progress. Add `"-opencode.tool.input.repair"` to `plugins`
+and list GateGoblin last. The built-in [repair hook](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/plugin/tool-input-repair.ts)
+can remove arguments before GateGoblin sees them. GateGoblin blocks tool
+execution if it cannot verify that repair is disabled. The
 [installed test](tests/host/tools.test.ts) for [#17](https://github.com/nb-99/gategoblin/issues/17)
 captures calls to a loopback service with synthetic authentication. It checks
 the client event stream, history after restart and the next HTTP model request
@@ -302,8 +305,12 @@ seed and path from the screened report. Run it with
 `nix develop --offline -c bun test tests/host/tools.test.ts`.
 
 OpenCode [decodes arguments](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/tool/runtime.ts#L88-L97)
-after the before hook. Use an object JSON Schema or a flat Effect struct
-with string, boolean or number fields and no transformations. GateGoblin
+after the before hook. For object JSON Schema, declare each supplied field
+in `properties`, including nested fields, and give arrays a single `items`
+schema. GateGoblin rejects undeclared fields and unsupported [schema keywords](src/adapters/opencode/tools.ts)
+such as references and unions on supplied values. This prevents losing a field
+such as `dryRun` during decoding. For Effect, use a flat struct with string,
+boolean or number fields and no transformations. GateGoblin
 rejects Standard Schema validators, unverified Effect codecs, renamed tools
 and missing definitions. Recheck the Effect schema representation on upgrades.
 

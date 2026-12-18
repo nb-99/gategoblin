@@ -76,6 +76,7 @@ async function verifyReplay(
 
 type Case = {
   recordId: string;
+  extraArgs?: Record<string, unknown>;
   text: string;
   response?: string;
   absent?: string;
@@ -99,7 +100,7 @@ function checkDelivery(value: unknown, sample: Case) {
 
 async function verifyTools(
   cases: Case[],
-  mode: "direct" | "structured" | "fault" | "transform" = "direct",
+  mode: "direct" | "structured" | "fault" | "transform" | "repair" = "direct",
 ) {
   const fault = mode === "fault";
   using temp = mkdtempDisposableSync(join(tmpdir(), "tools-"));
@@ -170,7 +171,7 @@ async function verifyTools(
               id: `lookup_${index}`,
               input: sample.deniedRead
                 ? { path: sample.recordId }
-                : { recordId: sample.recordId },
+                : { recordId: sample.recordId, ...sample.extraArgs },
             }
           : undefined,
       );
@@ -182,6 +183,7 @@ async function verifyTools(
       root,
       `${url}/v1`,
       "sample",
+      ...(mode === "repair" ? [] : ["-opencode.tool.input.repair"]),
       ...(mode === "structured" ? [plugin, tool] : [tool, plugin]),
     );
     writeFileSync(join(options.cwd, "denied.txt"), auth);
@@ -221,7 +223,10 @@ async function verifyTools(
           if (!sample.blocked)
             expect(
               JSON.stringify(calls.at(-1)) ===
-                JSON.stringify({ recordId: sample.recordId }),
+                JSON.stringify({
+                  recordId: sample.recordId,
+                  ...sample.extraArgs,
+                }),
             ).toBeTrue();
           checkDelivery(event, sample);
           if (mode === "structured") {
@@ -319,6 +324,22 @@ test("installed tool screening protects execution, client events, history and re
     },
     { recordId: "available", text: "Available" },
     {
+      recordId: "preview",
+      extraArgs: { options: { preview: true }, steps: [{ preview: true }] },
+      text: "Available",
+    },
+    ...[
+      { dryRun: true },
+      { options: { dryRun: true } },
+      { steps: [{ preview: true }, { preview: false, dryRun: true }] },
+    ].map((extraArgs) => ({
+      recordId: "preview",
+      extraArgs,
+      blocked: true,
+      error: true,
+      text: "GateGoblin cannot verify this tool's input schema.",
+    })),
+    {
       recordId: "repeat",
       text: "echo: [REDACTED]",
       response: `echo: ${contextual}`,
@@ -401,6 +422,21 @@ test("malformed scanner replies block execution or withhold terminal results and
       },
     ],
     "fault",
+  );
+}, 60000);
+
+test("built-in input repair cannot silently remove a dry-run flag", async () => {
+  await verifyTools(
+    [
+      {
+        recordId: "preview",
+        extraArgs: { dryRun: true },
+        blocked: true,
+        error: true,
+        text: "GateGoblin requires disabling opencode.tool.input.repair before tool execution.",
+      },
+    ],
+    "repair",
   );
 }, 60000);
 

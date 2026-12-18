@@ -172,7 +172,9 @@ test("only direct calls with an unchanged, validation-only schema reach executio
   const diagnostics = createDiagnostics();
   const scanner = createScanner({ binary, diagnostics });
   try {
-    await registerToolScreening(tool as Tool, scanner);
+    await registerToolScreening(tool as Tool, scanner, () =>
+      Promise.resolve(true),
+    );
     // Minimal OpenCode 2.5.0 hook events. The installed read control checks
     // the actual host representation without enabling Code Mode.
     function definition(field: object = {}) {
@@ -201,6 +203,25 @@ test("only direct calls with an unchanged, validation-only schema reach executio
       executions++;
     }
     for (const change of [
+      {
+        info: {
+          name: "read",
+          input: {
+            type: "object",
+            properties: { path: { type: "string" } },
+            oneOf: [{ type: "object" }],
+          },
+        },
+      },
+      {
+        info: {
+          name: "read",
+          input: {
+            type: "object",
+            properties: { path: { type: "string", $ref: "#/$defs/path" } },
+          },
+        },
+      },
       { info: definition({ encoding: [{ transformation: {} }] }) },
       { info: definition({ context: { constructorDefault: {} } }) },
       { codemode: true },

@@ -53,9 +53,18 @@ export default {
       });
     }
     await ctx.tool.transform((editor) => {
+      const preview = {
+        type: "object",
+        properties: { preview: { type: "boolean" } },
+        additionalProperties: false,
+      };
       const schema = {
         type: "object",
-        properties: { recordId: { type: "string" } },
+        properties: {
+          recordId: { type: "string" },
+          options: preview,
+          steps: { type: "array", items: preview },
+        },
         required: ["recordId"],
         additionalProperties: false,
       };
