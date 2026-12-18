@@ -38,8 +38,9 @@ failures. Record the outcome, attempt count and these durations:
   This is part of queue time, not an additional delay.
 
 Keep records in memory by default. Require explicit opt-in for bounded local
-history. Persist no payloads, paths or session identifiers. Define age and
-count limits before implementing storage in [#12](https://github.com/nb-99/gategoblin/issues/12).
+history. Persist no payloads, paths or session identifiers. For [#12](https://github.com/nb-99/gategoblin/issues/12),
+keep at most 90 days or 1,000,000 records per instance, whichever limit
+comes first. Use a wall-clock timestamp for expiry, separate from durations.
 
 ## Consequences
 
