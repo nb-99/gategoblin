@@ -22,11 +22,30 @@ export default {
       });
     } else {
       await ctx.tool.hook("execute.after", (event) => {
+        if (event.status === "completed" && event.result.metadata?.opaque)
+          Object.defineProperty(event.result, "content", {
+            get() {
+              throw new Error(process.env.FIXTURE_AUTH);
+            },
+          });
         if (event.status !== "error") return;
         if (event.error.message === "Nested failure")
           Object.assign(event.error, {
             error: new Error(process.env.FIXTURE_AUTH),
           });
+        if (
+          event.error.message === "Opaque failure" ||
+          event.error.message === "Opaque metadata"
+        )
+          Object.defineProperty(
+            event.error,
+            event.error.message === "Opaque failure" ? "error" : "metadata",
+            {
+              get() {
+                throw new Error(process.env.FIXTURE_AUTH);
+              },
+            },
+          );
         if (event.error.message.startsWith("echo: "))
           Object.assign(event.error, {
             metadata: { command: `token = "${event.error.message.slice(6)}"` },
@@ -78,6 +97,8 @@ export default {
           });
           const text = await response.text();
           if (!response.ok) throw new Error(text);
+          if (text === "Opaque result")
+            return { content: auth, metadata: { opaque: true } };
           if (text === "Attachment")
             return {
               content: [
