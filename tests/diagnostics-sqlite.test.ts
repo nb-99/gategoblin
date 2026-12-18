@@ -136,8 +136,10 @@ test("persists allowlisted records across reopen, summarizes in SQLite and enfor
     await firstHistory.flush();
     await firstHistory.close();
 
-    const rawDb = new Database(dbPath, { readonly: true });
+    const rawDb = new Database(dbPath);
     try {
+      // A new writer must be able to take the lock as soon as close resolves.
+      rawDb.run("BEGIN IMMEDIATE; ROLLBACK;");
       const rows = rawDb.query("SELECT * FROM scan_timing;").all();
       expect(rows).toHaveLength(3);
       for (const marker of syntheticMarkers) {
