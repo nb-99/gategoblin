@@ -4,6 +4,7 @@ import { createDiagnostics } from "../../diagnostics.ts";
 import { createScanner, DEFAULT_TIMEOUT_MS } from "../scanner/service.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
 import { inlineText } from "./attachment.ts";
+import { registerRequestScreening } from "./requests.ts";
 import { registerToolScreening } from "./tools.ts";
 
 // One prompt plus a name, description and body per file gives at most 97 fields.
@@ -19,6 +20,7 @@ export default {
   async setup(ctx) {
     const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
     try {
+      await registerRequestScreening(ctx.session, scanner);
       await registerToolScreening(ctx.tool, scanner);
       await ctx.session.hook("prompt", async ({ prompt, metadata }) => {
         // OpenCode stores the edited draft and resolves references after this hook.

@@ -4,10 +4,12 @@ import { join } from "node:path";
 
 export function project(
   root: string,
-  baseURL: string,
+  endpoint: string | { webSocket: string },
   result: string,
   ...plugins: string[]
 ) {
+  const socket = typeof endpoint !== "string";
+  const baseURL = socket ? endpoint.webSocket : endpoint;
   // V2 loads machine policy even with project discovery disabled.
   const managed =
     process.platform === "darwin"
@@ -47,6 +49,7 @@ export function project(
       permissions: [
         { action: "*", resource: "*", effect: "deny" },
         { action: "read", resource: "sample.txt", effect: "allow" },
+        { action: "read", resource: "record-*.txt", effect: "allow" },
         { action: "read", resource: "corrected.txt", effect: "ask" },
         { action: "glob", resource: "record-*.txt", effect: "allow" },
         { action: "grep", resource: "number .+", effect: "allow" },
@@ -56,11 +59,17 @@ export function project(
       model: "fixture/chat",
       providers: {
         fixture: {
-          package: "@opencode/ai/providers/openai-compatible",
-          settings: { baseURL },
+          package: socket
+            ? "@opencode/ai/providers/openai"
+            : "@opencode/ai/providers/openai-compatible",
+          settings: {
+            baseURL,
+            apiKey: "local-fixture",
+            ...(socket && { transport: "websocket" }),
+          },
           models: {
             chat: {
-              modelID: "chat",
+              modelID: socket ? "gpt-5.2" : "chat",
               capabilities: { tools: true, input: ["text"], output: ["text"] },
               limit: { context: 64000, output: 1024 },
             },
@@ -91,6 +100,22 @@ export function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+export async function* sessionEvents(response: Response) {
+  let buffer = "";
+  for await (const chunk of response.body!.pipeThrough(
+    new TextDecoderStream(),
+  )) {
+    buffer += chunk;
+    const lines = buffer.split("\n");
+    buffer = lines.pop()!;
+    for (const line of lines) {
+      if (!line.startsWith("data: ")) continue;
+      const event: unknown = JSON.parse(line.slice(6));
+      if (record(event)) yield event;
+    }
+  }
+}
+
 type Api = (
   path: string,
   body?: object,
@@ -114,8 +139,12 @@ export async function createSession(api: Api) {
 export async function withServer<T>(
   options: ReturnType<typeof project>,
   run: (api: Api, pid: number, events: () => Promise<Response>) => Promise<T>,
+  version: "2.5.0" | "2.6.4" = "2.5.0",
 ) {
-  const host = process.env.OPENCODE_TEST_HOST;
+  const host =
+    version === "2.5.0"
+      ? process.env.OPENCODE_TEST_HOST
+      : process.env.OPENCODE_TEST_HOST_26;
   if (!host) throw new Error("Run the host tests in nix develop");
   const password = crypto.randomUUID();
   const child = Bun.spawn(
@@ -171,8 +200,8 @@ export async function withServer<T>(
       return undefined;
     };
     const info = await api("info");
-    if (!record(info) || info.version !== "2.5.0")
-      throw new Error("Expected OpenCode 2.5.0");
+    if (!record(info) || info.version !== version)
+      throw new Error(`Expected OpenCode ${version}`);
     if (
       info.pid !== child.pid ||
       !record(info.paths) ||

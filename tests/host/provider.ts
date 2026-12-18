@@ -12,6 +12,7 @@ export function completion(call?: {
   name: string;
   id: string;
   input: object | string;
+  reply?: string[];
 }) {
   const delta = call
     ? {
@@ -31,11 +32,20 @@ export function completion(call?: {
         ],
       }
     : { content: "Done" };
+  const text = (call?.reply ?? []).map((content) => ({ content }));
+  return stream([...text, delta], call ? "tool_calls" : "stop");
+}
+
+export function stream(deltas: object[], finish = "stop") {
   const chunk = (delta: object, finish_reason: string | null) =>
     `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 1, model: "chat", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
   return new Response(
-    chunk({ role: "assistant", ...delta }, null) +
-      chunk({}, call ? "tool_calls" : "stop") +
+    deltas
+      .map((delta, i) =>
+        chunk(i ? delta : { role: "assistant", ...delta }, null),
+      )
+      .join("") +
+      chunk({}, finish) +
       "data: [DONE]\n\n",
     { headers: { "content-type": "text/event-stream" } },
   );
