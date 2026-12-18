@@ -22,10 +22,12 @@ export default {
       });
     } else {
       await ctx.tool.hook("execute.after", (event) => {
-        if (
-          event.status === "error" &&
-          event.error.message.startsWith("echo: ")
-        )
+        if (event.status !== "error") return;
+        if (event.error.message === "Nested failure")
+          Object.assign(event.error, {
+            error: new Error(process.env.FIXTURE_AUTH),
+          });
+        if (event.error.message.startsWith("echo: "))
           Object.assign(event.error, {
             metadata: { command: `token = "${event.error.message.slice(6)}"` },
           });
@@ -76,6 +78,24 @@ export default {
           });
           const text = await response.text();
           if (!response.ok) throw new Error(text);
+          if (text === "Attachment")
+            return {
+              content: [
+                { type: "text", text: "Attachment summary" },
+                {
+                  type: "file",
+                  mime: "text/plain",
+                  uri: `data:text/plain,${auth}`,
+                },
+              ],
+            };
+          if (text === "Too many blocks")
+            return {
+              content: Array.from({ length: 98 }, () => ({
+                type: "text" as const,
+                text: "Excess block",
+              })),
+            };
           if (structured) {
             if (text === "Output only") return { output: { detail: auth } };
             if (text.startsWith("echo: "))

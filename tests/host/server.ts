@@ -47,6 +47,7 @@ export function project(
       permissions: [
         { action: "*", resource: "*", effect: "deny" },
         { action: "read", resource: "sample.txt", effect: "allow" },
+        { action: "read", resource: "corrected.txt", effect: "ask" },
         { action: "lookup", resource: "*", effect: "allow" },
       ],
       model: "fixture/chat",

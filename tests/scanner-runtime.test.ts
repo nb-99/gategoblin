@@ -7,7 +7,10 @@ import { isDeepStrictEqual } from "node:util";
 import * as fc from "fast-check";
 import { createSqliteHistoryStore } from "../src/adapters/diagnostics/sqlite-history.ts";
 import { jsonSnapshot } from "../src/adapters/opencode/tool-json.ts";
-import { screenBlocks } from "../src/adapters/opencode/tools.ts";
+import {
+  registerToolScreening,
+  screenBlocks,
+} from "../src/adapters/opencode/tools.ts";
 import { createScanner } from "../src/adapters/scanner/service.ts";
 import { startHelper } from "../src/adapters/scanner/transport.ts";
 import {
@@ -156,6 +159,70 @@ test("tool snapshots bound repeated values, distinct fields and serialized bytes
   // The quoted value consumes four bytes; LF and decoded text consume three.
   expect(jsonSnapshot("é", 7)).toBeDefined();
   expect(jsonSnapshot("é", 6)).toBeUndefined();
+});
+
+test("only direct calls with an unchanged, validation-only schema reach execution", async () => {
+  type Tool = Parameters<typeof registerToolScreening>[0];
+  let before: (event: unknown) => Promise<void>;
+  const tool = {
+    hook(name: string, callback: typeof before) {
+      if (name === "execute.before") before = callback;
+    },
+  };
+  const diagnostics = createDiagnostics();
+  const scanner = createScanner({ binary, diagnostics });
+  try {
+    await registerToolScreening(tool as Tool, scanner);
+    // Minimal OpenCode 2.5.0 hook events. The installed read control checks
+    // the actual host representation without enabling Code Mode.
+    function definition(field: object = {}) {
+      return {
+        name: "read",
+        input: {
+          ast: {
+            _tag: "Objects",
+            indexSignatures: [],
+            propertySignatures: [
+              { name: "path", type: { _tag: "String", ...field } },
+            ],
+          },
+        },
+      };
+    }
+    const direct = {
+      tool: "read",
+      codemode: false,
+      info: definition(),
+      input: { path: "sample.txt" },
+    };
+    let executions = 0;
+    async function call(event: unknown) {
+      await before(event);
+      executions++;
+    }
+    for (const change of [
+      { info: definition({ encoding: [{ transformation: {} }] }) },
+      { info: definition({ context: { constructorDefault: {} } }) },
+      { codemode: true },
+      { tool: "write" },
+      { info: undefined },
+    ]) {
+      const failure = await call({ ...direct, ...change }).catch(
+        (error: unknown) => error,
+      );
+      expect(
+        failure instanceof Error &&
+          failure.message ===
+            "GateGoblin cannot verify this tool's input schema.",
+      ).toBeTrue();
+    }
+    expect(executions).toBe(0);
+    expect(diagnostics.snapshot()).toHaveLength(0);
+    await call(direct);
+    expect(executions).toBe(1);
+  } finally {
+    await scanner.close();
+  }
 });
 
 test("large multiline tool arguments survive one scan attempt without losing context", async () => {

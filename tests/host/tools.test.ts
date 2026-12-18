@@ -18,7 +18,7 @@ import { completion } from "./provider.ts";
 import { createSession, project, record, withServer } from "./server.ts";
 
 // Observe the same live events that drive the client, independently of history.
-async function* terminalEvents(response: Response) {
+async function* toolEvents(response: Response) {
   let buffer = "";
   for await (const chunk of response.body!.pipeThrough(
     new TextDecoderStream(),
@@ -33,6 +33,7 @@ async function* terminalEvents(response: Response) {
       if (event.type === "session.tool.progress")
         throw new Error("Unexpected tool progress");
       if (
+        event.type === "permission.asked" ||
         event.type === "session.tool.success" ||
         event.type === "session.tool.failed"
       )
@@ -41,8 +42,13 @@ async function* terminalEvents(response: Response) {
   }
 }
 
-function terminalText(state: unknown) {
+function terminalText(state: unknown, sample: Case) {
   if (!record(state)) return;
+  if (
+    sample.deniedRead &&
+    (!record(state.error) || state.error.type !== "permission.rejected")
+  )
+    return;
   if (record(state.error)) return state.error.message;
   if (Array.isArray(state.content))
     return state.content
@@ -77,6 +83,8 @@ type Case = {
   error?: boolean;
   blocked?: boolean;
   output?: string;
+  deniedRead?: boolean;
+  feedback?: string;
 };
 
 const [auth, unsafe] = syntheticMarkers;
@@ -158,9 +166,11 @@ async function verifyTools(
       return completion(
         requests.length === 1
           ? {
-              name: "lookup",
+              name: sample.deniedRead ? "read" : "lookup",
               id: `lookup_${index}`,
-              input: { recordId: sample.recordId },
+              input: sample.deniedRead
+                ? { path: sample.recordId }
+                : { recordId: sample.recordId },
             }
           : undefined,
       );
@@ -174,13 +184,15 @@ async function verifyTools(
       "sample",
       ...(mode === "structured" ? [plugin, tool] : [tool, plugin]),
     );
+    writeFileSync(join(options.cwd, "denied.txt"), auth);
+    writeFileSync(join(options.cwd, "corrected.txt"), auth);
     Object.assign(options.env, {
       FIXTURE_MODE: mode,
       FIXTURE_ENDPOINT: `${url}/lookup`,
       FIXTURE_AUTH: auth,
     });
     const sessions = await withServer(options, async (api, _, events) => {
-      const stream = terminalEvents(await events());
+      const stream = toolEvents(await events());
       const sessions: string[] = [];
       try {
         for (const sample of cases) {
@@ -189,6 +201,19 @@ async function verifyTools(
           sessions.push(session);
           requests.length = 0;
           await api(`${session}/prompt`, { text: "Look up the record." });
+          if (sample.feedback) {
+            const request: unknown = (await stream.next()).value;
+            if (
+              !record(request) ||
+              request.action !== "read" ||
+              typeof request.id !== "string"
+            )
+              throw new Error("Missing permission request");
+            await api(`${session}/permission/${request.id}/reply`, {
+              decision: "reject",
+              message: sample.feedback,
+            });
+          }
           await api(`experimental/${session}/wait`, {});
           const event: unknown = (await stream.next()).value;
           const expected = sample.text.replaceAll(auth, "[REDACTED]");
@@ -216,7 +241,7 @@ async function verifyTools(
                 event.metadata.count === 1,
             ).toBeTrue();
           expect(record(event) && record(event.error)).toBe(!!sample.error);
-          expect(terminalText(event) === expected).toBeTrue();
+          expect(terminalText(event, sample) === expected).toBeTrue();
           expect(requests.length).toBe(2);
           checkDelivery(requests, sample);
           const next = requests[1];
@@ -262,7 +287,7 @@ async function verifyTools(
                 (p: unknown) =>
                   record(p) &&
                   p.type === "tool" &&
-                  terminalText(p.state) === expected,
+                  terminalText(p.state, sample) === expected,
               ),
           ),
         ).toBeTrue();
@@ -300,6 +325,34 @@ test("installed tool screening protects execution, client events, history and re
       absent: contextual,
     },
     { recordId: "missing", text: "Record not found", error: true },
+    { recordId: "nested", text: "Nested failure", error: true },
+    {
+      recordId: "file",
+      response: "Attachment",
+      text: withheld,
+      absent: "Attachment summary",
+    },
+    {
+      recordId: "many",
+      response: "Too many blocks",
+      text: withheld,
+      absent: "Excess block",
+    },
+    {
+      recordId: "denied.txt",
+      deniedRead: true,
+      text: "Permission denied: read",
+      blocked: true,
+      error: true,
+    },
+    {
+      recordId: "corrected.txt",
+      deniedRead: true,
+      feedback: `Do not use ${auth}`,
+      text: "Do not use [REDACTED]",
+      blocked: true,
+      error: true,
+    },
     {
       recordId: "error-repeat",
       response: `echo: ${contextual}`,
@@ -330,6 +383,14 @@ test("malformed scanner replies block execution or withhold terminal results and
       },
       { recordId: "result", response: auth, text: withheld },
       { recordId: "failure", response: auth, text: withheld, error: true },
+      {
+        recordId: "corrected.txt",
+        deniedRead: true,
+        feedback: auth,
+        text: withheld,
+        blocked: true,
+        error: true,
+      },
     ],
     "fault",
   );
