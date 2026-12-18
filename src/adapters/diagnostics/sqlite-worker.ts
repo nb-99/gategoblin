@@ -39,7 +39,7 @@ const prune = (nowMs: number) => {
 };
 
 function init(req: Extract<WorkerRequest, { type: "init" }>): void {
-  db?.close();
+  db?.close(true);
   mkdirSync(req.dir, { recursive: true, mode: 0o700 });
   db = new Database(req.path, { create: true });
   chmodSync(req.path, 0o600);
@@ -130,7 +130,8 @@ worker.onmessage = ({ data: req }: MessageEvent<WorkerRequest>) => {
         },
       } satisfies WorkerResponse);
     } else {
-      db?.close();
+      // Finalize prepared statements before acknowledging the lock release.
+      db?.close(true);
       db = pruneAge = pruneCount = summaryStmt = appendTx = null;
       worker.postMessage({ type: "ok" } satisfies WorkerResponse);
     }
