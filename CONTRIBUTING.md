@@ -308,7 +308,8 @@ marker to the provider and stored it in history unchanged.
 ### Tool execution and results
 
 On OpenCode 2.5.0, use direct local tools with JSON arguments, terminal text
-results and no live progress. List GateGoblin last in `plugins`. Leave
+results and no live progress or unscreened permission previews. List
+GateGoblin last in `plugins`. Leave
 OpenCode's built-in [input repair](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/plugin/tool-input-repair.ts)
 enabled. GateGoblin checks the tool name and [JSON arguments](docs/adr/0017-tool-input.md)
 that reach `execute.before`, including decoded keys and strings. OpenCode can
@@ -327,6 +328,13 @@ Malformed or incomplete tool arguments can bypass both hooks. OpenCode's
 can include up to 2,048 characters of raw input. The installed test confirms
 that a synthetic marker in malformed JSON reaches the client, stored history
 and the provider in that error. GateGoblin cannot screen this path.
+
+In protected deployments, deny the `edit` permission for paths where `write`
+or `edit` would ask for approval. Both tools can include existing file text
+in a [diff preview](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/file-write.ts#L68-L80)
+before `execute.after`. In a separate installed probe, `permission.asked`
+metadata exposed a synthetic marker to the client for both tools, even though
+the user rejected the calls. An `edit` deny rule prevented both previews.
 
 Use plugins that finish all argument edits before their hooks return. An
 earlier plugin can still change a nested value through a retained reference
