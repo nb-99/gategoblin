@@ -30,7 +30,7 @@ const replay = "ordinary [REDACTED]; café";
 
 // Use both native protocols. Rejecting the cached continuation forces the
 // Responses driver to send the previous answer in a full replay.
-function provider(separateItems = false) {
+function provider(summary?: string[]) {
   const http: string[] = [],
     frames: string[] = [];
   let authenticated = true;
@@ -70,19 +70,51 @@ function provider(separateItems = false) {
         const chunks = n === 1 ? parts : ["Done"];
         const send = (event: object) => socket.send(JSON.stringify(event));
         send({ type: "response.created", response });
-        const items = separateItems ? chunks.map((chunk) => [chunk]) : [chunks];
+        const items = summary ? chunks.map((chunk) => [chunk]) : [chunks];
         for (const [index, deltas] of items.entries()) {
-          if (index === 1)
+          if (index === 1 && summary) {
+            const item = {
+              type: "reasoning",
+              id: "rs_between",
+              summary: [],
+              encrypted_content: "fixture-reasoning",
+            };
+            send({ type: "response.output_item.added", output_index: 1, item });
+            for (const [summary_index, delta] of summary.entries()) {
+              const ref = { output_index: 1, item_id: item.id, summary_index };
+              send({
+                type: "response.reasoning_summary_part.added",
+                ...ref,
+                part: { type: "summary_text", text: "" },
+              });
+              send({
+                type: "response.reasoning_summary_text.delta",
+                ...ref,
+                delta,
+              });
+              send({
+                type: "response.reasoning_summary_text.done",
+                ...ref,
+                text: delta,
+              });
+              send({
+                type: "response.reasoning_summary_part.done",
+                ...ref,
+                part: { type: "summary_text", text: delta },
+              });
+            }
             send({
               type: "response.output_item.done",
               output_index: 1,
               item: {
-                type: "reasoning",
-                id: "rs_between",
-                summary: [],
-                encrypted_content: "fixture-reasoning",
+                ...item,
+                summary: summary.map((text) => ({
+                  type: "summary_text",
+                  text,
+                })),
               },
             });
+          }
           const output_index = index === 0 ? 0 : 2;
           const id = `msg_${n}_${output_index}`;
           const item = {
@@ -284,47 +316,69 @@ async function exercise(socket: boolean, order?: "first" | "last") {
   }
 }
 
-test("Responses replay protects a marker divided between commentary and the final answer", async () => {
-  using temp = mkdtempDisposableSync(join(tmpdir(), "items-"));
-  const root = realpathSync(temp.path);
-  const remote = provider(true);
-  try {
-    const options = project(
-      root,
-      { webSocket: remote.url },
-      "sample",
-      install(root),
-    );
-    await withServer(options, async (api) => {
-      const session = await createSession(api);
-      for (const text of ["first question", "second question"]) {
-        await api(`${session}/prompt`, { text });
-        await api(`experimental/${session}/wait`, {});
-      }
-      const history = JSON.stringify(await api(`${session}/message`));
-      expect(parts.every((part) => history.includes(part))).toBeTrue();
-      expect(remote.http.length).toBe(0);
-      expect(remote.frames.length).toBe(3);
-      const full = remote.frames[2]!;
-      const reasoning = full.indexOf('"type":"reasoning"');
-      expect(
-        reasoning > full.indexOf("ordinary [REDACTED]") &&
-          reasoning < full.indexOf("[REDACTED]; café"),
-      ).toBeTrue();
-      expect(
-        full.includes("ordinary [REDACTED]") &&
-          full.includes("[REDACTED]; café"),
-      ).toBeTrue();
-      expect(
-        remote.frames.some((frame) =>
-          parts.some((part) => frame.includes(part)),
-        ),
-      ).toBeFalse();
-    });
-  } finally {
-    await remote.stop();
-  }
-}, 60000);
+for (const marked of [false, true])
+  test(`Responses replay protects split replies with ${marked ? "marked" : "clean"} reasoning summaries`, async () => {
+    using temp = mkdtempDisposableSync(join(tmpdir(), "items-"));
+    const root = realpathSync(temp.path);
+    const summary = marked
+      ? [lateMarker.slice(0, 12), lateMarker.slice(12)]
+      : ["first thought", "second thought"];
+    const remote = provider(summary);
+    try {
+      const options = project(
+        root,
+        { webSocket: remote.url },
+        "sample",
+        install(root),
+      );
+      await withServer(options, async (api) => {
+        const session = await createSession(api);
+        for (const text of ["first question", "second question"]) {
+          await api(`${session}/prompt`, { text });
+          await api(`experimental/${session}/wait`, {});
+        }
+        const history = JSON.stringify(await api(`${session}/message`));
+        expect(parts.every((part) => history.includes(part))).toBeTrue();
+        expect(remote.http.length).toBe(0);
+        if (marked) {
+          expect(summary.every((part) => history.includes(part))).toBeTrue();
+          expect(remote.frames.length).toBe(2);
+          expect(
+            remote.frames.some((frame) =>
+              summary.some((part) => frame.includes(part)),
+            ),
+          ).toBeFalse();
+          expect(history.includes('"outcome":"failed"')).toBeTrue();
+          return;
+        }
+        expect(remote.frames.length).toBe(3);
+        const full = remote.frames[2]!;
+        expect(
+          full.includes(
+            JSON.stringify(
+              summary.map((text) => ({ type: "summary_text", text })),
+            ),
+          ),
+        ).toBeTrue();
+        const reasoning = full.indexOf('"type":"reasoning"');
+        expect(
+          reasoning > full.indexOf("ordinary [REDACTED]") &&
+            reasoning < full.indexOf("[REDACTED]; café"),
+        ).toBeTrue();
+        expect(
+          full.includes("ordinary [REDACTED]") &&
+            full.includes("[REDACTED]; café"),
+        ).toBeTrue();
+        expect(
+          remote.frames.some((frame) =>
+            parts.some((part) => frame.includes(part)),
+          ),
+        ).toBeFalse();
+      });
+    } finally {
+      await remote.stop();
+    }
+  }, 60000);
 
 test("a long tool history can finish and accept a new prompt in the same session", async () => {
   using temp = mkdtempDisposableSync(join(tmpdir(), "history-"));

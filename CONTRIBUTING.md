@@ -327,7 +327,9 @@ Malformed or incomplete tool arguments can bypass both hooks. OpenCode's
 [parser error](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/session/runner/publish-stream-event.ts#L652-L660)
 can include up to 2,048 characters of raw input. The installed test confirms
 that a synthetic marker in malformed JSON reaches the client and stored
-history. The outgoing HTTP check redacts it before the provider receives it.
+history. The outgoing HTTP check redacts the plain marker. If a finding
+appears in a decoded fragment of incomplete arguments or a parser excerpt,
+GateGoblin withholds the request because it cannot safely rewrite the fragment.
 
 In protected deployments, deny the `edit` permission for paths where `write`
 or `edit` would ask for approval. Both tools can include existing file text
@@ -408,8 +410,9 @@ on replay. If the helper fails twice, the affected payload never arrives.
 A fresh request in the same session can succeed after recovery.
 
 Use UTF-8 JSON as serialized by `JSON.stringify`. The scanner checks structured
-context, decoded keys and strings, embedded JSON objects, arrays and string
-literals, and text blocks joined within each `content` or `output` array.
+context and decodes embedded JSON objects, arrays and string literals in
+both keys and values. It joins text blocks within each `content`, `output`
+or reasoning `summary` array.
 It joins consecutive assistant messages in Chat Completions and Responses.
 Reasoning items can separate parts of the same Responses reply.
 User messages and tool calls end the run. A single match spanning commentary

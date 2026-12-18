@@ -261,9 +261,8 @@ async function verifyTools(
           expect(terminalText(event, sample) === expected).toBeTrue();
           checkDelivery(requests, sample);
           expect(JSON.stringify(requests).includes(unsafe)).toBeFalse();
-          if (sample.call?.name === unsafe) {
-            // The provider requires the original function identifier. Do not
-            // send the flagged name or an invalid replacement on replay.
+          if (sample.call?.name === unsafe || sample.recordId === "truncated") {
+            // A protocol name or a partial JSON fragment cannot be safely rewritten.
             expect(requests.length).toBe(1);
             const history = JSON.stringify(await api(`${session}/message`));
             expect(history.includes('"outcome":"failed"')).toBeTrue();
@@ -551,6 +550,10 @@ test("malformed scanner replies block execution or withhold terminal results and
 
 test("parser and earlier hook errors bypass screening, but an earlier accessor is refused", async () => {
   const malformed = `{"recordId":"${unsafe}"`;
+  const truncated = JSON.stringify({ note: `token = "${contextual}"` }).slice(
+    0,
+    -2,
+  );
   await verifyTools(
     [
       // A parser failure bypasses even the fixture's rejecting before hook.
@@ -561,6 +564,13 @@ test("parser and earlier hook errors bypass screening, but an earlier accessor i
         blocked: true,
         error: true,
         text: `The tool input could not be parsed as JSON, so the call was not executed. Reissue the call with valid JSON arguments.\n\nInput excerpt (first ${malformed.length} of ${malformed.length} characters):\n${malformed}`,
+      },
+      {
+        recordId: "truncated",
+        call: { name: "lookup", input: truncated },
+        blocked: true,
+        error: true,
+        text: `The tool input could not be parsed as JSON, so the call was not executed. Reissue the call with valid JSON arguments.\n\nInput excerpt (first ${truncated.length} of ${truncated.length} characters):\n${truncated}`,
       },
       // OpenCode 2.5.0 skips GateGoblin entirely on an earlier rejection.
       {

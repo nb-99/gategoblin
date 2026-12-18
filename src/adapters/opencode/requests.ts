@@ -180,13 +180,14 @@ function requestViews(wire: string) {
   )
     throw new Error(refusal);
   const encoded = new Map<string, unknown>();
+  const fragments = new Set<string>();
   const groups: string[][] = [];
   let remaining = MAX_INPUT_BYTES;
   let values = MAX_JSON_VALUES;
   function inspect(key: string, item: unknown): unknown {
     if (--values < 0) throw new Error(refusal);
     if (
-      (key === "content" || key === "output") &&
+      (key === "content" || key === "output" || key === "summary") &&
       Array.isArray(item) &&
       item.length > 1
     ) {
@@ -195,19 +196,24 @@ function requestViews(wire: string) {
         .map((block) => block.text);
       if (texts.length > 1) groups.push(texts);
     }
-    if (
-      typeof item !== "string" ||
-      !/^\s*[\[{"]/.test(item) ||
-      encoded.has(item)
-    )
-      return item;
+    decode(key);
+    if (typeof item === "string") decode(item, key === "arguments");
+    return item;
+  }
+  function decode(item: string, argument = false) {
+    if (encoded.has(item)) return;
+    if (!/^\s*[\[{"]/.test(item)) {
+      if (argument || item.includes("Input excerpt (")) inspectFragment(item);
+      return;
+    }
     remaining -= Buffer.byteLength(item);
     if (remaining < 0) throw new Error(refusal);
     let inner: unknown;
     try {
       inner = JSON.parse(item);
     } catch {
-      return item;
+      inspectFragment(item);
+      return;
     }
     // Traverse parsed JSON only. A parse failure in an outer text fragment
     // must not swallow a budget failure from an inner document.
@@ -215,7 +221,21 @@ function requestViews(wire: string) {
     if (canonical !== item && memberCount(item) !== memberCount(canonical))
       throw new Error(refusal);
     encoded.set(item, inner);
-    return item;
+  }
+  // Incomplete arguments and parser excerpts can end in the middle of a
+  // string. Decode complete escapes for detection only. Never repair the call.
+  function inspectFragment(text: string) {
+    while (text.includes("\\")) {
+      remaining -= Buffer.byteLength(text);
+      if (remaining < 0 || --values < 0) throw new Error(refusal);
+      const decoded = text.replace(
+        /\\(?:["\\/bfnrt]|u[\da-fA-F]{4})/g,
+        (escape) => JSON.parse(`"${escape}"`) as string,
+      );
+      if (decoded === text || fragments.has(decoded)) return;
+      fragments.add(decoded);
+      text = decoded;
+    }
   }
   const value: unknown = JSON.parse(wire);
   // Both native drivers serialize with JSON.stringify. Reject lossy parses
@@ -238,7 +258,8 @@ function requestViews(wire: string) {
     encoded,
     groups,
     runs,
-    views: [value, ...encoded.values(), ...joined],
+    fragments,
+    views: [value, ...encoded.values(), ...joined, ...fragments],
   };
 }
 
@@ -248,7 +269,7 @@ async function scan(
   deadline: number,
   signal?: AbortSignal,
 ) {
-  const { value, encoded, groups, runs, views } = requestViews(wire);
+  const { value, encoded, groups, runs, views, fragments } = requestViews(wire);
   const snapshot = jsonSnapshot(
     views,
     MAX_INPUT_BYTES,
@@ -262,7 +283,7 @@ async function scan(
     timeoutMs: deadline - performance.now(),
   });
   if (result.kind === "failed") throw new Error(refusal);
-  return { value, encoded, groups, runs, fields, result };
+  return { value, encoded, groups, runs, fields, result, fragments };
 }
 
 async function screenRequest(
@@ -271,12 +292,8 @@ async function screenRequest(
   deadline = performance.now() + DEFAULT_TIMEOUT_MS,
   signal?: AbortSignal,
 ) {
-  const { value, encoded, groups, runs, fields, result } = await scan(
-    scanner,
-    wire,
-    deadline,
-    signal,
-  );
+  const { value, encoded, groups, runs, fields, result, fragments } =
+    await scan(scanner, wire, deadline, signal);
   if (result.kind === "clean") return wire;
 
   // Only edit string values. An affected key or a context-only finding that
@@ -286,6 +303,8 @@ async function screenRequest(
     if (fields[i] !== result.fields[i])
       edits.set(fields[i]!, result.fields[i]!);
   if (!edits.size) throw new Error(refusal);
+  for (const fragment of fragments)
+    if (edits.has(fragment)) throw new Error(refusal);
   function replace(key: string, item: unknown, protocol = true): unknown {
     if (edits.has(key)) throw new Error(refusal);
     if (typeof item !== "string" || !edits.has(item)) return item;
