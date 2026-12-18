@@ -6,7 +6,7 @@ export function project(
   root: string,
   baseURL: string,
   result: string,
-  plugin?: string,
+  ...plugins: string[]
 ) {
   // V2 loads machine policy even with project discovery disabled.
   const managed =
@@ -38,7 +38,7 @@ export function project(
         "-opencode.provider.ollama",
         "-opencode.provider.lmstudio",
         "-opencode.provider.vllm",
-        ...(plugin ? [plugin] : []),
+        ...plugins,
       ],
       policies: [
         { action: "provider.use", resource: "*", effect: "deny" },
@@ -47,6 +47,7 @@ export function project(
       permissions: [
         { action: "*", resource: "*", effect: "deny" },
         { action: "read", resource: "sample.txt", effect: "allow" },
+        { action: "lookup", resource: "*", effect: "allow" },
       ],
       model: "fixture/chat",
       providers: {
@@ -108,7 +109,7 @@ export async function createSession(api: Api) {
 
 export async function withServer<T>(
   options: ReturnType<typeof project>,
-  run: (api: Api, pid: number) => Promise<T>,
+  run: (api: Api, pid: number, events: () => Promise<Response>) => Promise<T>,
 ) {
   const host = process.env.OPENCODE_TEST_HOST;
   if (!host) throw new Error("Run the host tests in nix develop");
@@ -141,7 +142,11 @@ export async function withServer<T>(
     )
       throw new Error("Host not ready");
     const url = ready.url;
-    const api: Api = async (path, body, deadline) => {
+    const request = async (
+      path: string,
+      body?: object,
+      deadline?: AbortSignal,
+    ) => {
       const response = await fetch(`${url}/api/${path}`, {
         method: body ? "POST" : "GET",
         headers: {
@@ -154,6 +159,10 @@ export async function withServer<T>(
         redirect: "error",
       });
       if (!response.ok) throw new Error(`Host API failed: ${response.status}`);
+      return response;
+    };
+    const api: Api = async (path, body, deadline) => {
+      const response = await request(path, body, deadline);
       if (response.status !== 204) return (await response.json()) as unknown;
       return undefined;
     };
@@ -166,7 +175,7 @@ export async function withServer<T>(
       info.paths.tmp !== join(options.env.TMPDIR, "opencode")
     )
       throw new Error("Expected the private server and temporary directory");
-    result = await run(api, child.pid);
+    result = await run(api, child.pid, () => request("event"));
   } finally {
     signal.removeEventListener("abort", kill);
     const fallback = setTimeout(kill, 3000);

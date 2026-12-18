@@ -290,6 +290,43 @@ Treat other host versions, later plugin edits, synthetic messages and slash
 commands as unsupported. In an OpenCode 2.5.0 probe, `/goal` sent a synthetic
 marker to the provider and stored it in history unchanged.
 
+### Tool execution and results
+
+On OpenCode 2.5.0, use direct local tools with JSON arguments, terminal text
+results and no live progress. List GateGoblin last in `plugins`. The
+[installed test](tests/host/tools.test.ts) for [#17](https://github.com/nb-99/gategoblin/issues/17)
+captures calls to a loopback service with synthetic authentication. It checks
+the client event stream, history after restart and the next HTTP model request
+separately. It also replays a minimized fast-check failure locally using the
+seed and path from the screened report. Run it with
+`nix develop --offline -c bun test tests/host/tools.test.ts`.
+
+Before execution, GateGoblin checks a snapshot of the JSON arguments and
+their decoded keys and strings. A finding or failure blocks the call. The
+tool never receives a redacted substitute. OpenCode already records the
+model's original tool arguments and can send them again. Screening outgoing
+requests is [#18](https://github.com/nb-99/gategoblin/issues/18).
+
+GateGoblin checks text blocks individually, joined directly and joined with
+newlines. A split marker can become one redacted block. Inconsistent findings,
+file results and failed scans produce a withholding notice. GateGoblin checks
+metadata and structured output in the same batch to catch repeated values.
+It keeps those fields only when the whole batch is clean. For errors, it
+returns only the screened message.
+
+Each hook allows 15 seconds, 97 fields and 8 MiB including newline separators.
+Multiple blocks count individually and again as one concatenated field. JSON
+counts the serialization and each distinct nonempty key and string value.
+GateGoblin limits each JSON snapshot to 65,536 values, including containers.
+It restores line breaks in the scanner's copy of the serialization. Otherwise
+a multiline configuration file can turn into one long line and time out.
+
+In protected deployments, deny `execute` for Code Mode and disable tools with
+live progress, including `shell`. OpenCode publishes
+[progress](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/session/runner/publish-stream-event.ts#L585-L596)
+before the result hook and can include it in failed calls. Provider-hosted
+tools, Code Mode, durable calls and later hook edits are unsupported.
+
 ## Prepare a release
 
 Use a commit SHA for an unreleased snapshot. For a versioned preview, use

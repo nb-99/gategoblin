@@ -1,0 +1,133 @@
+import type { Plugin } from "@opencode/plugin";
+import type { FieldDecision } from "../scanner/findings.ts";
+import {
+  type createScanner,
+  DEFAULT_TIMEOUT_MS,
+  MAX_FIELDS,
+} from "../scanner/service.ts";
+import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
+import { jsonSnapshot, MAX_JSON_VALUES } from "./tool-json.ts";
+
+type Scanner = Pick<
+  ReturnType<typeof createScanner>,
+  "screenFields" | "screenArguments"
+>;
+
+function remainingBytes(blocks: readonly string[]) {
+  let remaining = MAX_INPUT_BYTES;
+  for (const text of blocks) {
+    if (text.length > remaining) return -1;
+    const bytes = Buffer.byteLength(text);
+    remaining -= blocks.length > 1 ? 2 * bytes + 1 : bytes;
+    if (remaining < 0) break;
+  }
+  return remaining;
+}
+
+// HTTP delivery uses LF separators. Clients can also concatenate the blocks
+// directly. Include both views and any structured fields in one repeat scan.
+export async function screenBlocks(
+  scanner: Scanner,
+  blocks: readonly string[],
+  related: readonly string[] = [],
+  deadline = performance.now() + DEFAULT_TIMEOUT_MS,
+): Promise<FieldDecision> {
+  const count = blocks.length;
+  if (!count || count + related.length + (count > 1 ? 1 : 0) > MAX_FIELDS)
+    return { kind: "failed" };
+  const fields = [...blocks];
+  if (count > 1) fields.push(blocks.join(""));
+  const result = await scanner.screenFields([...fields, ...related], {
+    timeoutMs: deadline - performance.now(),
+  });
+  if (result.kind === "failed") return result;
+  const texts = result.fields.slice(0, count);
+  if (count > 1) {
+    const joined = result.fields[count]!;
+    if (texts.some((text, i) => text !== fields[i])) {
+      if (texts.join("") !== joined) return { kind: "failed" };
+    } else if (joined !== fields[count])
+      return { kind: "redacted", fields: [joined] };
+  }
+  return { kind: result.kind, fields: texts };
+}
+
+const withheld =
+  "GateGoblin withheld the tool response because it could not verify all of its text.";
+
+export async function registerToolScreening(
+  tool: Plugin.Context["tool"],
+  scanner: Scanner,
+) {
+  await tool.hook("execute.before", async (event) => {
+    const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
+    const input = jsonSnapshot(event.input);
+    if (!input)
+      throw new Error(
+        `Use plain JSON with at most ${MAX_JSON_VALUES} values and ${MAX_FIELDS - 1} distinct nonempty keys and strings. Limit the combined JSON and decoded text to 8 MiB.`,
+      );
+    const checked = await scanner.screenArguments(input.fields, {
+      timeoutMs: deadline - performance.now(),
+    });
+    if (checked.kind !== "clean")
+      throw new Error(
+        checked.kind === "withheld"
+          ? "Revise the tool arguments to remove flagged values."
+          : "GateGoblin could not verify the tool arguments. Check the scanner and revise the request.",
+      );
+    event.input = input.value;
+  });
+
+  await tool.hook("execute.after", async (event) => {
+    const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
+    // OpenCode unwraps nested causes in preference to a rewritten message.
+    // Replace the entire error. The host normalizes a plain Error to Tool.Error.
+    if (event.status === "error") {
+      const failure: { error: Error } = event;
+      const original = failure.error;
+      failure.error = new Error(withheld);
+      if (typeof original?.message !== "string") return;
+      const result = await scanner.screenFields([original.message], {
+        timeoutMs: deadline - performance.now(),
+      });
+      if (result.kind !== "failed") failure.error = new Error(result.fields[0]);
+      return;
+    }
+
+    const original = event.result;
+    event.result = { content: withheld };
+    const blocks =
+      typeof original.content === "string"
+        ? [{ type: "text" as const, text: original.content }]
+        : original.content;
+    if (!blocks || blocks.length > MAX_FIELDS) return;
+    const texts: string[] = [];
+    for (const block of blocks) {
+      if (block?.type !== "text" || typeof block.text !== "string") return;
+      texts.push(block.text);
+    }
+    const remaining = remainingBytes(texts);
+    if (remaining < 0) return;
+    const { metadata } = original;
+    const output: unknown = original.output;
+    const extra =
+      metadata === undefined && output === undefined
+        ? { value: {}, fields: [] }
+        : jsonSnapshot(
+            {
+              ...(metadata !== undefined && { metadata }),
+              ...(output !== undefined && { output }),
+            },
+            remaining - 1,
+          );
+    if (!extra) return;
+    const result = await screenBlocks(scanner, texts, extra.fields, deadline);
+    if (result.kind === "failed") return;
+    const content = result.fields.map((text) => ({
+      type: "text" as const,
+      text,
+    }));
+    event.result =
+      result.kind === "clean" ? { content, ...extra.value } : { content };
+  });
+}
