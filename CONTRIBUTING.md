@@ -310,6 +310,12 @@ Use plugins that finish all argument edits before their hooks return. An
 earlier plugin can still change a nested value through a retained reference
 while GateGoblin scans. Listing GateGoblin last cannot prevent that change.
 
+Disable tools that use [`context.tool.call`](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/tool.ts#L387-L408).
+OpenCode 2.5.0 does not identify nested calls in the hooks. In an installed
+test, a parent tool received `[REDACTED]` or a withholding notice as a
+successful `read` result. A copy tool could write that text to a file.
+GateGoblin cannot enforce this restriction, even with Code Mode disabled.
+
 Disable other plugins whose tool hooks can throw or reject with unscreened
 text. If an earlier `execute.before` hook rejects, OpenCode skips the remaining
 hooks and `execute.after`. Even with GateGoblin last, the error can reach the
