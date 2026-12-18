@@ -327,9 +327,9 @@ Malformed or incomplete tool arguments can bypass both hooks. OpenCode's
 [parser error](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/session/runner/publish-stream-event.ts#L652-L660)
 can include up to 2,048 characters of raw input. The installed test confirms
 that a synthetic marker in malformed JSON reaches the client and stored
-history. The outgoing HTTP check redacts the plain marker. If a finding
-appears in a decoded fragment of incomplete arguments or a parser excerpt,
-GateGoblin withholds the request because it cannot safely rewrite the fragment.
+history. The outgoing HTTP check redacts the plain marker. GateGoblin
+withholds the request if editing the original text cannot reproduce the
+redaction in a decoded fragment of incomplete arguments or a parser excerpt.
 
 In protected deployments, deny the `edit` permission for paths where `write`
 or `edit` would ask for approval. Both tools can include existing file text

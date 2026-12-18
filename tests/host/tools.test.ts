@@ -550,10 +550,15 @@ test("malformed scanner replies block execution or withhold terminal results and
 
 test("parser and earlier hook errors bypass screening, but an earlier accessor is refused", async () => {
   const malformed = `{"recordId":"${unsafe}"`;
-  const truncated = JSON.stringify({ note: `token = "${contextual}"` }).slice(
-    0,
-    -2,
-  );
+  const truncated = JSON.stringify({ note: `token = "${contextual}"` })
+    .slice(0, -2)
+    .replace(
+      contextual,
+      Array.from(
+        contextual,
+        (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      ).join(""),
+    );
   await verifyTools(
     [
       // A parser failure bypasses even the fixture's rejecting before hook.
