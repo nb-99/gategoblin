@@ -7,6 +7,11 @@ export default {
   id: "fixture.records",
   async setup(ctx) {
     const structured = process.env.FIXTURE_MODE === "structured";
+    if (process.env.FIXTURE_MODE === "early") {
+      await ctx.tool.hook("execute.before", () => {
+        throw new Error(process.env.FIXTURE_EARLY_ERROR);
+      });
+    }
     if (structured) {
       // Direct tool events expose content and metadata but omit raw output.
       // Observe it after GateGoblin without changing the settled result.
@@ -60,6 +65,17 @@ export default {
       };
       const schema = {
         type: "object",
+        ...(process.env.FIXTURE_MODE === "ast" && {
+          // An unrelated extension must not override the JSON Schema properties.
+          ast: {
+            _tag: "Objects",
+            indexSignatures: [],
+            propertySignatures: [
+              { name: "recordId", type: { _tag: "String" } },
+              { name: "dryRun", type: { _tag: "Boolean" } },
+            ],
+          },
+        }),
         properties: {
           recordId: { type: "string" },
           options: preview,
