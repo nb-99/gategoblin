@@ -1,0 +1,261 @@
+import { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  createSqliteHistoryStore,
+  resolveTrustedHistoryPath,
+  type WorkerLike,
+} from "../src/adapters/diagnostics/sqlite-history.ts";
+import type {
+  WorkerRequest,
+  WorkerResponse,
+} from "../src/adapters/diagnostics/sqlite-worker.ts";
+import {
+  createDiagnostics,
+  FAILURE_NOTICES,
+  type ScanTiming,
+} from "../src/diagnostics.ts";
+import { syntheticMarkers } from "./screening-corpus.ts";
+
+const makeTiming = (overrides?: Partial<ScanTiming>): ScanTiming => ({
+  queueMs: 2,
+  scanMs: 3,
+  recoveryMs: 0,
+  largestBlockerMs: 2,
+  attempts: 1,
+  outcome: "clean",
+  ...overrides,
+});
+
+function withTempDir<T>(run: (dir: string) => Promise<T> | T): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "gategoblin-diag-"));
+  return Promise.resolve()
+    .then(() => run(dir))
+    .finally(() => rmSync(dir, { recursive: true, force: true }));
+}
+
+test("disabled history store writes no file", async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = join(dir, "disabled.sqlite");
+    const history = createSqliteHistoryStore({
+      enabled: false,
+      path: dbPath,
+      trustedRoot: dir,
+      checkoutRoot: process.cwd(),
+    });
+    const sink = createDiagnostics({ history });
+    sink.record(makeTiming());
+    await history.flush();
+    await history.close();
+    expect(existsSync(dbPath)).toBe(false);
+    expect(sink.snapshot()).toHaveLength(1);
+  });
+});
+
+test("rejects checkout, relative, traversal, URI and symlink paths", async () => {
+  await withTempDir((dir) => {
+    const trustedRoot = join(dir, "trusted");
+    const outside = join(dir, "outside");
+    mkdirSync(trustedRoot, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "real.sqlite"), "");
+    symlinkSync(join(outside, "real.sqlite"), join(trustedRoot, "link.sqlite"));
+    symlinkSync(outside, join(trustedRoot, "dirlink"));
+
+    const checkoutRoot = resolve(process.cwd());
+    for (const bad of [
+      join(checkoutRoot, "diagnostics.sqlite"),
+      "relative.sqlite",
+      join(trustedRoot, "..", "outside", "escaped.sqlite"),
+      ":memory:",
+      `file:${join(trustedRoot, "uri.sqlite")}`,
+      `${join(trustedRoot, "null.sqlite")}\0bad`,
+      join(trustedRoot, "link.sqlite"),
+      join(trustedRoot, "dirlink", "nested.sqlite"),
+    ]) {
+      expect(
+        resolveTrustedHistoryPath(bad, { trustedRoot, checkoutRoot }),
+      ).toBeNull();
+    }
+
+    const rejected = createSqliteHistoryStore({
+      enabled: true,
+      path: join(checkoutRoot, "nope.sqlite"),
+      trustedRoot,
+      checkoutRoot,
+    });
+    expect(rejected.lastNotice()).toBe(FAILURE_NOTICES.storagePathRejected);
+    expect(existsSync(join(checkoutRoot, "nope.sqlite"))).toBe(false);
+  });
+});
+
+test("persists allowlisted records across reopen, summarizes in SQLite and enforces count and age limits", async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = join(dir, "history.sqlite");
+    let clock = 10_000;
+
+    const firstHistory = createSqliteHistoryStore({
+      enabled: true,
+      path: dbPath,
+      trustedRoot: dir,
+      checkoutRoot: process.cwd(),
+      maxAgeMs: 1_000,
+      maxRecords: 3,
+      now: () => clock,
+    });
+    const first = createDiagnostics({
+      now: () => clock,
+      history: firstHistory,
+    });
+
+    first.record(makeTiming({ scanMs: 1 }));
+    clock = 10_200;
+    first.record(
+      makeTiming({
+        scanMs: 2,
+        queueMs: 30,
+        largestBlockerMs: 30,
+        outcome: "redacted",
+      }),
+    );
+    clock = 10_400;
+    first.record({ ...makeTiming(), extra: syntheticMarkers[0] } as ScanTiming);
+    clock = 10_600;
+    first.record(makeTiming({ scanMs: 3, outcome: "withheld" }));
+    clock = 10_800;
+    first.record(makeTiming({ scanMs: 4, attempts: 0, outcome: "cancelled" }));
+    await firstHistory.flush();
+    await firstHistory.close();
+
+    const rawDb = new Database(dbPath, { readonly: true });
+    try {
+      const rows = rawDb.query("SELECT * FROM scan_timing;").all();
+      expect(rows).toHaveLength(3);
+      for (const marker of syntheticMarkers) {
+        expect(JSON.stringify(rows).includes(marker)).toBe(false);
+      }
+    } finally {
+      rawDb.close();
+    }
+
+    // Reopen: count limit retained 3 newest (redacted blocked, withheld, cancelled neverRan).
+    clock = 10_900;
+    const secondHistory = createSqliteHistoryStore({
+      enabled: true,
+      path: dbPath,
+      trustedRoot: dir,
+      checkoutRoot: process.cwd(),
+      maxAgeMs: 1_000,
+      maxRecords: 3,
+      now: () => clock,
+    });
+
+    expect(await secondHistory.summary(clock)).toEqual({
+      total: 3,
+      completed: 2,
+      incomplete: 1,
+      neverRan: 1,
+      fastCompleted: 2,
+      fastBlockedBySingle: 1,
+      fastBlockedBySingleRatio: 0.5,
+      fastDelayedByMultiple: 0,
+      fastDelayedByRecovery: 0,
+    });
+
+    // Advance clock so only the 10_800 neverRan record remains unexpired.
+    clock = 11_700;
+    expect(await secondHistory.summary(clock)).toEqual({
+      total: 1,
+      completed: 0,
+      incomplete: 1,
+      neverRan: 1,
+      fastCompleted: 0,
+      fastBlockedBySingle: 0,
+      fastBlockedBySingleRatio: null,
+      fastDelayedByMultiple: 0,
+      fastDelayedByRecovery: 0,
+    });
+    await secondHistory.close();
+  });
+});
+
+test("drops writes when slow worker saturates queue and degrades cleanly on storage failure", async () => {
+  await withTempDir(async (dir) => {
+    const releaseAppends: Array<() => void> = [];
+    const slowWorker: WorkerLike = {
+      onmessage: null,
+      onerror: null,
+      postMessage(msg: WorkerRequest) {
+        if (msg.type === "init" || msg.type === "close") {
+          this.onmessage?.({
+            data: { type: "ok" },
+          } as MessageEvent<WorkerResponse>);
+        } else if (msg.type === "append") {
+          releaseAppends.push(() =>
+            this.onmessage?.({
+              data: { type: "ok" },
+            } as MessageEvent<WorkerResponse>),
+          );
+        }
+      },
+      terminate() {},
+    };
+
+    const slowHistory = createSqliteHistoryStore({
+      enabled: true,
+      path: join(dir, "slow.sqlite"),
+      trustedRoot: dir,
+      checkoutRoot: process.cwd(),
+      maxPendingWrites: 2,
+      createWorker: () => slowWorker,
+    });
+    const slowSink = createDiagnostics({ history: slowHistory });
+
+    for (let i = 1; i <= 5; i += 1) slowSink.record(makeTiming({ scanMs: i }));
+    expect(slowSink.snapshot()).toHaveLength(5);
+    expect(slowHistory.lastNotice()).toBe(FAILURE_NOTICES.storageSaturated);
+    const flushed = slowHistory.flush();
+    while (releaseAppends.length > 0) releaseAppends.shift()?.();
+    await flushed;
+    await slowHistory.close();
+
+    let terminated = false;
+    const brokenWorker: WorkerLike = {
+      onmessage: null,
+      onerror: null,
+      postMessage(msg: WorkerRequest) {
+        if (msg.type === "init") {
+          this.onmessage?.({
+            data: { type: "error" },
+          } as MessageEvent<WorkerResponse>);
+        }
+      },
+      terminate() {
+        terminated = true;
+      },
+    };
+    const brokenHistory = createSqliteHistoryStore({
+      enabled: true,
+      path: join(dir, "broken.sqlite"),
+      trustedRoot: dir,
+      checkoutRoot: process.cwd(),
+      createWorker: () => brokenWorker,
+    });
+    const brokenSink = createDiagnostics({ history: brokenHistory });
+    expect(() => brokenSink.record(makeTiming())).not.toThrow();
+    expect(terminated).toBe(true);
+    expect(brokenHistory.lastNotice()).toBe(FAILURE_NOTICES.storageFailed);
+    expect(brokenHistory.lastNotice()?.includes(dir)).toBe(false);
+    expect((await brokenHistory.summary()).total).toBe(0);
+    await brokenHistory.close();
+  });
+});
