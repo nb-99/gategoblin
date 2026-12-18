@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -190,6 +190,45 @@ for (const [name, reply] of [
     }
   });
 }
+
+test("extra output before flush invalidates an already parsed reply", async () => {
+  const flush = Promise.withResolvers<number>();
+  const exit = Promise.withResolvers<number>();
+  const stdout = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(
+        Buffer.from("gategoblin/1 betterleaks/2.0.3 re2 lazy\n"),
+      );
+      controller.enqueue(frame(1, 2, 0));
+      controller.enqueue(frame(1));
+    },
+  });
+  // Control the pipe ordering independently of OS buffering and scheduling.
+  const child = {
+    stdin: {
+      write: (bytes: Uint8Array) => bytes.length,
+      flush: () => flush.promise,
+      end: () => 0,
+    },
+    stdout,
+    exited: exit.promise,
+    kill: () => exit.resolve(1),
+  } as Bun.Subprocess<"pipe", "pipe", "ignore">;
+  let helper;
+  {
+    using spawn = spyOn(Bun, "spawn");
+    spawn.mockReturnValueOnce(child);
+    helper = startHelper("/synthetic");
+  }
+  try {
+    const pending = rejected(helper.scan("ok"), /^Helper closed$/);
+    await helper.exited;
+    flush.resolve(0);
+    await pending;
+  } finally {
+    await helper.close();
+  }
+});
 
 test("unsolicited idle output retires the helper", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "scanner-"));

@@ -99,6 +99,7 @@ export function createScanner(options: Options) {
   const queue: Request[] = [];
   let reserved = 0;
   let helper: HelperTransport | undefined;
+  let active: Request | undefined;
   let ready = false;
   let verifiedOnce = false;
   let closed = false;
@@ -187,6 +188,7 @@ export function createScanner(options: Options) {
     const at = now();
     for (const request of queue) account(request, at);
     ready = false;
+    active = undefined;
     helper = undefined;
     stopping = current.close();
     // An intentional interruption says nothing about helper health. Only
@@ -197,26 +199,32 @@ export function createScanner(options: Options) {
 
   function interrupt(current: HelperTransport) {
     if (current !== helper) return;
-    const active = ready ? queue[0] : undefined;
+    const interrupted = active;
     retire(current, "failure");
-    if (active && active.deadline <= now()) finish(active, "expired");
-    else if (active?.timing.attempts === 2) finish(active, "failed");
+    if (interrupted && interrupted.deadline <= now())
+      finish(interrupted, "expired");
+    else if (interrupted?.timing.attempts === 2) finish(interrupted, "failed");
     if (!verifiedOnce) {
       for (const request of [...queue]) finish(request, "unavailable");
     }
   }
 
   function cancel(request: Request, outcome: "cancelled" | "expired") {
-    const active = ready && request === queue[0];
     finish(request, outcome);
-    if (active) retire(helper!, "cancel");
+    if (request === active && helper) retire(helper, "cancel");
   }
 
   async function dispatch() {
     const current = helper;
-    if (!current || !ready) return;
-    while (queue[0] && queue[0].deadline <= now()) finish(queue[0], "expired");
-    const request = queue[0];
+    if (!current || !ready || active) return;
+    // Keep ownership through finish(): diagnostics can synchronously enqueue
+    // another request after the head has left the queue.
+    active = queue[0];
+    while (active && active.deadline <= now()) {
+      finish(active, "expired");
+      active = queue[0];
+    }
+    const request = active;
     if (!request) return;
     const started = now();
     for (const waiting of queue) waiting.since = started;
@@ -239,6 +247,7 @@ export function createScanner(options: Options) {
     if (now() >= until) return interrupt(current);
     if (request.deadline <= now()) finish(request, "expired");
     else finish(request, result.kind, result);
+    active = undefined;
     void dispatch();
   }
 

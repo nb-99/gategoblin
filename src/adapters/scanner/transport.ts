@@ -255,6 +255,8 @@ export function startHelper(binary: string): HelperTransport {
           writeFrame(child.stdin, frame),
           response,
         ]);
+        // Extra output can retire the helper after parsing but before flush.
+        if (closed) throw new Error("Helper closed");
         return { bytes: payload, spans };
       } catch (error) {
         const failure =
