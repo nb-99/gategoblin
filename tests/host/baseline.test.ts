@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempDisposableSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { syntheticMarkers } from "../screening-corpus.ts";
+import { install } from "./install.ts";
 import { containsText, reply } from "./provider.ts";
 import { createSession, project, record, withServer } from "./server.ts";
 
@@ -66,13 +68,23 @@ function completedRead(part: unknown, result: string) {
   );
 }
 
-async function exercise(disconnect: boolean) {
+async function exercise(mode: "baseline" | "disconnected" | "screened") {
+  const disconnect = mode === "disconnected";
+  const screened = mode === "screened";
   using root = mkdtempDisposableSync(join(tmpdir(), "host-test-"));
   const prompt = `Read the sample for ${crypto.randomUUID()}.`;
-  const result = `sample-${crypto.randomUUID()}`;
+  const result = screened
+    ? "sample: [REDACTED]"
+    : `sample-${crypto.randomUUID()}`;
   const provider = fakeProvider(prompt, result);
   try {
-    const options = project(realpathSync(root.path), provider.baseURL, result);
+    const directory = realpathSync(root.path);
+    const options = project(
+      directory,
+      provider.baseURL,
+      screened ? `sample: ${syntheticMarkers[0]}` : result,
+      ...(screened ? [install(directory)] : []),
+    );
     const session = await withServer(options, async (api) => {
       const session = await createSession(api);
       if (disconnect) await provider.stop();
@@ -113,14 +125,18 @@ async function exercise(disconnect: boolean) {
 }
 
 test("OpenCode 2.5.0 delivers and stores the prompt and read result", async () => {
-  await exercise(false);
+  await exercise("baseline");
   console.log(
     `OpenCode 2.5.0 ${process.platform}/${process.arch}: prompt and read at provider and in persisted history`,
   );
 }, 55000);
 
+test("the installed plugin admits the built-in read schema and screens file text", async () => {
+  await exercise("screened");
+}, 55000);
+
 test("a disconnected provider fails delivery", async () => {
-  const failure: unknown = await exercise(true).catch(
+  const failure: unknown = await exercise("disconnected").catch(
     (error: unknown) => error,
   );
   expect(
