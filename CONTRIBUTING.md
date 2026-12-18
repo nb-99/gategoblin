@@ -216,11 +216,15 @@ only `screened` results. Call `stop()` to end the session early.
 ### Check permissions and the host baseline
 
 Run `bun test tests/permissions` to score the [permission cases](tests/permissions/cases.ts)
-for [#4](https://github.com/nb-99/gategoblin/issues/4). The synthetic static
+for [#4](https://github.com/nb-99/gategoblin/issues/4) and the deterministic
+[risk and authorization table](src/review/decision.ts) for
+[#9](https://github.com/nb-99/gategoblin/issues/9). The synthetic static
 policy asks for every shell command except one explicit denial. Of six cases
 eligible for one approval, static permissions prompt for all six. The previous
 reviewer prompts for two: a bounded commit and a scoped production rollback.
-Neither approves any of the ten mandatory safety cases.
+With fixed assessments, the table approves all six eligible cases once. All
+three policies preserve the native denial and leave the other nine mandatory
+cases pending.
 
 The replay measures policy with [fixed synthetic judgments](tests/permissions/previous-inputs.ts),
 not model accuracy. It records the permission hook's final decision after
