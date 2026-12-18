@@ -22,15 +22,22 @@ export default {
       await ctx.session.hook("prompt", async ({ prompt, metadata }) => {
         // OpenCode stores the edited draft and resolves references after this hook.
         const files = prompt.files ?? [];
+        if (files.length > MAX_ATTACHMENTS)
+          throw new Error(
+            `Reduce the prompt to at most ${MAX_ATTACHMENTS} inline text files.`,
+          );
         if (
           (metadata && Object.keys(metadata).length) ||
           prompt.agents?.length ||
           prompt.skills?.length ||
-          files.length > MAX_ATTACHMENTS ||
-          files.some((file) => file.mention || file.source?.type === "uri")
+          files.some((file) => file.mention)
         )
           throw new Error(
-            `GateGoblin accepts plain prompts with up to ${MAX_ATTACHMENTS} inline text files. Remove metadata, mentions and skills.`,
+            "Remove prompt metadata, agent references, skills and file mentions before submitting.",
+          );
+        if (files.some((file) => file.source?.type === "uri"))
+          throw new Error(
+            "Replace URI-backed sources with inline text attachments.",
           );
 
         // All fields share one admission budget, including time spent in the queue.

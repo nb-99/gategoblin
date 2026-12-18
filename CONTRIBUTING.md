@@ -282,8 +282,9 @@ and [media](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/ai/src/ut
 checks with the [inline decoder](src/adapters/opencode/attachment.ts).
 
 The hook rejects other declared types, file and stored-media references, URI
-sources, mentions, skills and nonempty prompt metadata. OpenCode resolves
-references after the hook. A failed check blocks the entire submission.
+sources, agent references, mentions, skills and nonempty prompt metadata.
+OpenCode resolves references after the hook. A failed check blocks the entire
+submission.
 
 Treat other host versions, later plugin edits, synthetic messages and slash
 commands as unsupported. In an OpenCode 2.5.0 probe, `/goal` sent a synthetic

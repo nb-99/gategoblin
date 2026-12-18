@@ -21,7 +21,9 @@ function isPlainText(text: string) {
 export function inlineText(uri: string, remaining: number): string {
   const match = header.exec(uri);
   if (!match || !uri.startsWith("data:"))
-    throw new Error("GateGoblin requires an inline text/plain data URL.");
+    throw new Error(
+      "Use an inline data:text/plain URL instead of a file path, stored media or another media type.",
+    );
 
   const start = match[0].length;
   const base64 = Boolean(match[1]);
