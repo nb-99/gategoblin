@@ -64,7 +64,7 @@ type Options = {
 type ScanOptions = { signal?: AbortSignal; timeoutMs?: number };
 type Result = ScreeningDecision | FieldDecision;
 type Request = {
-  use: "action" | "content" | "fields" | "arguments";
+  use: "action" | "content" | "fields" | "request" | "arguments";
   inputs: readonly string[];
   bytes: number;
   deadline: number;
@@ -255,7 +255,7 @@ export function createScanner(options: Options) {
     let result: Result;
     try {
       const { inputs, use } = request;
-      if (use === "fields" || use === "arguments") {
+      if (use === "fields" || use === "request" || use === "arguments") {
         // Retain offsets only. The last scan supplies all bytes for rendering.
         const individual: (readonly ByteSpan[])[] = [];
         let count = 0;
@@ -284,7 +284,13 @@ export function createScanner(options: Options) {
           if (inputs.length === 1 && inputs[0])
             request.timing.fieldsScanned = 1;
           // Revocation applies until settlement. Do not yield after reading trust.
-          result = renderFields(inputs, individual, combined, options.trust);
+          result = renderFields(
+            inputs,
+            individual,
+            combined,
+            options.trust,
+            use === "request",
+          );
           if (use === "arguments" && result.kind !== "failed")
             result = decideAction(inputs[0]!, result.kind === "redacted");
         }
@@ -350,10 +356,9 @@ export function createScanner(options: Options) {
   }
 
   function submit(
-    use: "fields",
+    use: "fields" | "request",
     chunks: readonly string[],
     options?: ScanOptions,
-    maxFields?: number,
   ): Promise<FieldDecision>;
   function submit(
     use: "content" | "action" | "arguments",
@@ -364,7 +369,6 @@ export function createScanner(options: Options) {
     use: Request["use"],
     chunks: readonly string[],
     { signal, timeoutMs = DEFAULT_TIMEOUT_MS }: ScanOptions = {},
-    maxFields = MAX_FIELDS,
   ): Promise<Result> {
     const reject = (reason: ScanTiming["outcome"]) => {
       record(timing(reason));
@@ -379,7 +383,8 @@ export function createScanner(options: Options) {
     if (queue.length >= capacity) return reject("overloaded");
     const deadline = now() + timeoutMs;
     const limit = Math.min(MAX_INPUT_BYTES, byteBudget - reserved);
-    const batch = use === "fields" || use === "arguments";
+    const batch = use === "fields" || use === "request" || use === "arguments";
+    const maxFields = use === "request" ? MAX_REQUEST_FIELDS : MAX_FIELDS;
     if (batch && chunks.length > maxFields) return reject("field-limit");
     if (batch && !chunks.length) return reject("overloaded");
     // Unlike chunks of one delivery, distinct fields must not extend a
@@ -423,7 +428,7 @@ export function createScanner(options: Options) {
       return submit("fields", fields, options);
     },
     screenRequestFields(fields: readonly string[], options?: ScanOptions) {
-      return submit("fields", fields, options, MAX_REQUEST_FIELDS);
+      return submit("request", fields, options);
     },
     // The first field is the action. Decoded fields supply additional context.
     screenArguments(fields: readonly string[], options?: ScanOptions) {

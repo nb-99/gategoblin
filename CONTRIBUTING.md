@@ -414,7 +414,7 @@ context and decodes embedded JSON objects, arrays and string literals in
 both keys and values. It joins text blocks within each `content`, `output`
 or reasoning `summary` array.
 It joins consecutive assistant messages in Chat Completions and Responses.
-Reasoning items can separate parts of the same Responses reply.
+It checks Responses replies both with and without reasoning summaries.
 User messages and tool calls end the run. A single match spanning commentary
 and the final answer gets a replacement in each affected item.
 
@@ -424,8 +424,10 @@ roles, message IDs and tool call IDs. If later turns keep replaying a blocked
 value from history, start a new session with a clean prompt.
 If the scanner flags `prompt_cache_key`, the
 plugin drops that optional field so unrelated sessions do not share the
-same replacement key. It checks the rewritten payload again within the
-original 15 seconds.
+same replacement key. Before rescanning, GateGoblin checks the serialized
+payload for exact copies of the original untrusted matches. It withholds the
+request if the payload length in UTF-16 code units times the number of
+distinct matches exceeds 33,554,432. All checks share the original 15 seconds.
 
 Each check allows 4,096 fields, 65,536 JSON values and 8 MiB across all
 views. The 512-field limit for a single tool blocked the follow-up after

@@ -63,6 +63,7 @@ function textBlock(value: unknown): value is { text: string } {
 }
 
 type ReplyPart = { text: string; replace: (text: string) => void };
+type TextPart = { text: string };
 
 function assistantText(message: object): ReplyPart[] {
   if (!("content" in message)) return [];
@@ -90,11 +91,11 @@ function assistantText(message: object): ReplyPart[] {
 function assistantRuns(
   messages: unknown,
   onReply: (run: ReplyPart[]) => void,
-  onSummary: (texts: string[]) => void,
+  onSummary: (parts: TextPart[]) => void,
 ) {
   if (!Array.isArray(messages)) return;
   let reply: ReplyPart[] = [];
-  let combined: string[] = [];
+  let combined: TextPart[] = [];
   let messagesWithText = 0;
   function finish() {
     if (messagesWithText > 1) onReply(reply);
@@ -112,7 +113,7 @@ function assistantRuns(
     if ("type" in message && message.type === "reasoning") {
       if ("summary" in message && Array.isArray(message.summary))
         for (const part of message.summary as unknown[])
-          if (textBlock(part)) combined.push(part.text);
+          if (textBlock(part)) combined.push(part);
       continue;
     }
     if (!("role" in message) || message.role !== "assistant") {
@@ -123,7 +124,7 @@ function assistantRuns(
     if (blocks.length) messagesWithText++;
     for (const part of blocks) {
       reply.push(part);
-      combined.push(part.text);
+      combined.push(part);
     }
     // Chat Completions can attach a call to the last text of a reply.
     if (
@@ -139,7 +140,11 @@ function assistantRuns(
 
 // With one unambiguous replacement, preserve the original item boundaries
 // and redact every piece of the same match. Never guess at multiple ranges.
-function redactRun(blocks: ReplyPart[], edits: ReadonlyMap<string, string>) {
+function redactRun(
+  blocks: ReplyPart[],
+  edits: ReadonlyMap<string, string>,
+  joinedEdits: Map<TextPart, string>,
+) {
   const source = blocks.map((b) => b.text).join("");
   const expected = edits.get(source);
   if (
@@ -163,10 +168,17 @@ function redactRun(blocks: ReplyPart[], edits: ReadonlyMap<string, string>) {
     end = source.length - after.length;
   for (const block of blocks) {
     const { text } = block;
-    if (text.length && start < text.length && end > 0)
-      block.replace(
-        text.slice(0, Math.max(0, start)) + "[REDACTED]" + text.slice(end),
+    if (text.length && start < text.length && end > 0) {
+      const prefix = text.slice(0, Math.max(0, start));
+      const suffix = text.slice(end);
+      block.replace(prefix + "[REDACTED]" + suffix);
+      // A combined scan has one replacement for the entire match, even
+      // though each affected wire item needs its own placeholder.
+      joinedEdits.set(
+        block,
+        prefix + (start >= 0 ? "[REDACTED]" : "") + suffix,
       );
+    }
     start -= text.length;
     end -= text.length;
   }
@@ -205,15 +217,15 @@ function requestViews(wire: string) {
   const encoded = new Map<string, unknown>();
   const fragments = new Map<string, string>();
   const numbers = new Set<number>();
-  const groups: string[][] = [];
+  const groups: TextPart[][] = [];
   const runs: ReplyPart[][] = [];
   const joined: string[] = [];
   let remaining = MAX_INPUT_BYTES;
   let values = MAX_JSON_VALUES;
-  function group(texts: string[]) {
-    if (texts.length < 2) return;
-    groups.push(texts);
-    joined.push(texts.join(""));
+  function group(parts: TextPart[]) {
+    if (parts.length < 2) return;
+    groups.push(parts);
+    joined.push(parts.map((part) => part.text).join(""));
   }
   function inspect(this: unknown, key: string, item: unknown): unknown {
     if (--values < 0) throw new Error(refusal);
@@ -222,13 +234,12 @@ function requestViews(wire: string) {
       assistantRuns(
         item,
         (run) => {
-          const texts = run.map((part) => part.text);
           // Only the outer request has live message parts to edit. Nested
           // transcripts must agree with their independently edited fields.
           if (this === value) {
             runs.push(run);
-            joined.push(texts.join(""));
-          } else group(texts);
+            joined.push(run.map((part) => part.text).join(""));
+          } else group(run);
         },
         group,
       );
@@ -238,10 +249,9 @@ function requestViews(wire: string) {
       Array.isArray(item) &&
       item.length > 1
     ) {
-      const texts = (item as unknown[])
-        .filter(textBlock)
-        .map((block) => block.text);
-      group(texts);
+      group(
+        (item as unknown[]).filter(textBlock).map(({ text }) => ({ text })),
+      );
     }
     decode(key);
     if (typeof item === "string") decode(item);
@@ -272,13 +282,14 @@ function requestViews(wire: string) {
   // Logs and parser excerpts can contain escaped text without being JSON
   // documents. Decode complete escapes for detection only.
   function inspectFragment(text: string) {
-    while (text.includes("\\") && !fragments.has(text)) {
+    if (text.includes("\\") && !fragments.has(text)) {
       remaining -= Buffer.byteLength(text);
       if (remaining < 0 || --values < 0) throw new Error(refusal);
       const decoded = decodeEscapes(text);
       if (decoded === text) return;
       fragments.set(text, decoded);
-      text = decoded;
+      // Removing an escape layer can expose a complete transcript.
+      decode(decoded);
     }
   }
   const value: unknown = JSON.parse(wire);
@@ -423,15 +434,20 @@ async function screenRequest(
   }
   // Redacting an assignment can remove the only evidence that a split copy
   // is sensitive. Require the original joined finding to survive reconstruction.
-  for (const texts of groups) {
-    const expected = edits.get(texts.join(""));
+  const joinedEdits = new Map<TextPart, string>();
+  for (const run of runs) redactRun(run, edits, joinedEdits);
+  for (const parts of groups) {
+    const expected = edits.get(parts.map((part) => part.text).join(""));
     if (
       expected !== undefined &&
-      texts.map((text) => edits.get(text) ?? text).join("") !== expected
+      parts
+        .map(
+          (part) => joinedEdits.get(part) ?? edits.get(part.text) ?? part.text,
+        )
+        .join("") !== expected
     )
       throw new Error(refusal);
   }
-  for (const run of runs) redactRun(run, edits);
   // Never give unrelated sessions a shared literal redaction as a cache key.
   if (
     "prompt_cache_key" in value &&
@@ -450,6 +466,9 @@ async function screenRequest(
   );
   if (
     screened === wire ||
+    // JSON escapes can recreate a literal repeat on the wire after editing
+    // the assignment that made it detectable in the first scan.
+    !result.excludesFindings?.(screened) ||
     (await scan(scanner, screened, deadline, signal)).result.kind !== "clean"
   )
     throw new Error(refusal);

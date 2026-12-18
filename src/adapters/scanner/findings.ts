@@ -12,6 +12,7 @@ export function render(
   input: string,
   { bytes, spans }: Findings,
   trust?: FixtureTrust,
+  untrusted?: Set<string>,
 ): string {
   if (!spans.length) return input;
   const repository = trust?.repository;
@@ -21,7 +22,11 @@ export function render(
   const parts: string[] = [];
   let offset = 0;
   for (const [start, end] of spans) {
-    if (fixtures?.has(bytes.toString("utf8", start, end))) continue;
+    if (fixtures || untrusted) {
+      const match = bytes.toString("utf8", start, end);
+      if (fixtures?.has(match)) continue;
+      untrusted?.add(match);
+    }
     parts.push(bytes.toString("utf8", offset, start), "[REDACTED]");
     offset = end;
   }
@@ -31,7 +36,12 @@ export function render(
 }
 
 export type FieldDecision =
-  { kind: "clean" | "redacted"; fields: string[] } | { kind: "failed" };
+  | {
+      kind: "clean" | "redacted";
+      fields: string[];
+      excludesFindings?: (wire: string) => boolean;
+    }
+  | { kind: "failed" };
 
 // Only the joined scan can cover literal repeats in other fields. If it
 // loses a standalone finding, we cannot rely on that repeat coverage.
@@ -40,7 +50,9 @@ export function renderFields(
   individual: readonly (readonly ByteSpan[])[],
   { bytes, spans: combined }: Findings,
   trust?: FixtureTrust,
+  verifyWire = false,
 ): FieldDecision {
+  const untrusted = verifyWire ? new Set<string>() : undefined;
   const output: string[] = [];
   let offset = 0;
   let next = 0;
@@ -64,11 +76,27 @@ export function renderFields(
       field,
       { bytes: bytes.subarray(offset, end), spans: ranges },
       trust,
+      untrusted,
     );
     offset = end + 1; // The joined scan separates fields with one LF byte.
     output.push(text);
     changed ||= text !== field;
   }
   if (next !== combined.length) return { kind: "failed" };
-  return { kind: changed ? "redacted" : "clean", fields: output };
+  if (!changed) return { kind: "clean", fields: output };
+  if (!untrusted) return { kind: "redacted", fields: output };
+  return {
+    kind: "redacted",
+    fields: output,
+    excludesFindings: wireGuard(untrusted),
+  };
+}
+
+function wireGuard(matches: ReadonlySet<string>) {
+  return (wire: string) => {
+    // Bound aggregate search work even for thousands of distinct hits.
+    if (wire.length * matches.size > 32 * 1024 * 1024) return false;
+    for (const match of matches) if (wire.includes(match)) return false;
+    return true;
+  };
 }
