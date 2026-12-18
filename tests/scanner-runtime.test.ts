@@ -161,9 +161,9 @@ test("tool snapshots bound repeated values, distinct fields and serialized bytes
   expect(jsonSnapshot("é", 6)).toBeUndefined();
 });
 
-test("only direct calls with an unchanged, validation-only schema reach execution", async () => {
+test("the tool hook screens input without reading the definition or replacing the host's object", async () => {
   type Tool = Parameters<typeof registerToolScreening>[0];
-  let before: (event: unknown) => Promise<void>;
+  let before: ((event: unknown) => Promise<void>) | undefined;
   const tool = {
     hook(name: string, callback: typeof before) {
       if (name === "execute.before") before = callback;
@@ -172,97 +172,43 @@ test("only direct calls with an unchanged, validation-only schema reach executio
   const diagnostics = createDiagnostics();
   const scanner = createScanner({ binary, diagnostics });
   try {
-    await registerToolScreening(tool as Tool, scanner, () =>
-      Promise.resolve(true),
-    );
-    // Minimal OpenCode 2.5.0 hook events. The installed read control checks
-    // the actual host representation without enabling Code Mode.
-    function definition(field: object = {}) {
-      return {
-        name: "read",
-        input: {
-          "~effect/Schema/Schema": "~effect/Schema/Schema",
-          ast: {
-            _tag: "Objects",
-            indexSignatures: [],
-            propertySignatures: [
-              { name: "path", type: { _tag: "String", ...field } },
-            ],
-          },
-        },
-      };
-    }
+    await registerToolScreening(tool as Tool, scanner);
+    if (!before) throw new Error("Missing execute.before hook");
+    const input = { path: "sample.txt" };
     const direct = {
       tool: "read",
       codemode: false,
-      info: definition(),
-      input: { path: "sample.txt" },
+      get info() {
+        throw new Error(fixture);
+      },
+      input,
     };
-    let executions = 0;
-    async function call(event: unknown) {
-      await before(event);
-      executions++;
-    }
-    for (const change of [
-      {
-        info: {
-          name: "read",
-          input: {
-            type: "object",
-            properties: { path: { type: "string" } },
-            oneOf: [{ type: "object" }],
-          },
-        },
-      },
-      {
-        info: {
-          name: "read",
-          input: {
-            type: "object",
-            properties: { path: { type: "string", $ref: "#/$defs/path" } },
-          },
-        },
-      },
-      { info: definition({ encoding: [{ transformation: {} }] }) },
-      { info: definition({ context: { constructorDefault: {} } }) },
-      {
-        info: {
-          name: "read",
+    await before(direct);
+    expect(direct.input).toBe(input);
+    for (const [event, message] of [
+      [{ codemode: true }, "Use a direct tool call instead of Code Mode."],
+      [
+        {
           get input() {
             throw new Error(fixture);
           },
         },
-      },
-    ]) {
-      const failure = await call({ ...direct, ...change }).catch(
-        (error: unknown) => error,
-      );
-      expect(
-        failure instanceof Error &&
-          failure.message ===
-            "GateGoblin cannot verify this tool's input schema.",
-      ).toBeTrue();
-    }
-    for (const [change, message] of [
-      [{ codemode: true }, "Use a direct tool call instead of Code Mode."],
-      [{ tool: "write" }, "Use the registered tool name and definition."],
-      [{ info: undefined }, "Use the registered tool name and definition."],
+        "GateGoblin could not verify the tool arguments. Check the scanner and revise the request.",
+      ],
       [
-        { input: { path: "sample.txt", dryRun: true } },
-        "Use a tool that declares all requested arguments. Do not drop safety options.",
+        { input: { path: fixture } },
+        "Revise the tool arguments to remove flagged values.",
       ],
     ] as const) {
-      const failure = await call({ ...direct, ...change }).catch(
-        (error: unknown) => error,
-      );
+      const failure = await before(event).catch((error: unknown) => error);
       expect(
         failure instanceof Error && failure.message === message,
       ).toBeTrue();
     }
-    expect(executions).toBe(0);
-    expect(diagnostics.snapshot()).toHaveLength(0);
-    await call(direct);
-    expect(executions).toBe(1);
+    expect(diagnostics.snapshot().map((row) => row.outcome)).toEqual([
+      "clean",
+      "withheld",
+    ]);
   } finally {
     await scanner.close();
   }

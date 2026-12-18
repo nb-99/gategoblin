@@ -31,9 +31,10 @@ Do not scan ordinary assistant text for display or storage. Apply these checks
 regardless of where the content originated:
 
 - Screen user prompts and attachments at admission before storage or reuse.
-- Screen tool arguments before execution, including calls generated alongside
-  assistant text. Screen tool results and errors before display, storage or
-  reuse. Withhold unchecked fragments until screening can complete.
+- Screen [tool arguments](0017-tool-input.md) before execution, including calls
+  generated alongside assistant text. Screen tool results and errors before
+  display, storage or reuse. Withhold unchecked fragments until screening can
+  complete.
 - Screen every assembled model request before transmission, including reused
   replies, retries, titles, compaction, auxiliary calls and permission review.
 

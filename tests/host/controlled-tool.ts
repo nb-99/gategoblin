@@ -60,26 +60,14 @@ export default {
     await ctx.tool.transform((editor) => {
       const preview = {
         type: "object",
-        properties: { preview: { type: "boolean" } },
+        properties: { preview: { type: "boolean" }, note: { type: "string" } },
         additionalProperties: false,
       };
       const schema = {
         type: "object",
-        ...(process.env.FIXTURE_MODE === "ast" && {
-          // An unrelated extension must not override the JSON Schema properties.
-          ast: {
-            _tag: "Objects",
-            indexSignatures: [],
-            propertySignatures: [
-              { name: "recordId", type: { _tag: "String" } },
-              { name: "dryRun", type: { _tag: "Boolean" } },
-            ],
-          },
-        }),
         properties: {
           recordId: { type: "string" },
           options: preview,
-          steps: { type: "array", items: preview },
         },
         required: ["recordId"],
         additionalProperties: false,

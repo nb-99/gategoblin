@@ -293,10 +293,16 @@ marker to the provider and stored it in history unchanged.
 ### Tool execution and results
 
 On OpenCode 2.5.0, use direct local tools with JSON arguments, terminal text
-results and no live progress. Add `"-opencode.tool.input.repair"` to `plugins`
-and list GateGoblin last. The built-in [repair hook](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/plugin/tool-input-repair.ts)
-can remove arguments before GateGoblin sees them. GateGoblin blocks tool
-execution if it cannot verify that repair is disabled.
+results and no live progress. List GateGoblin last in `plugins`. Leave
+OpenCode's built-in [input repair](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/plugin/tool-input-repair.ts)
+enabled. GateGoblin [screens the JSON arguments](docs/adr/0017-tool-input.md)
+that reach `execute.before`, including decoded keys and strings. It blocks
+flagged or unverifiable calls and never substitutes redacted arguments.
+
+OpenCode can remove undeclared fields before the hook and [decode arguments](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/tool/runtime.ts#L88-L97)
+after it. GateGoblin cannot see secrets created by a later decoder. OpenCode
+can also store and resend the original call, even when execution was blocked.
+Screening outgoing requests is [#18](https://github.com/nb-99/gategoblin/issues/18).
 
 Disable other plugins whose tool hooks can throw or reject with unscreened
 text. If an earlier `execute.before` hook rejects, OpenCode skips the remaining
@@ -310,22 +316,6 @@ the client event stream, history after restart and the next HTTP model request
 separately. It also replays a minimized fast-check failure locally using the
 seed and path from the screened report. Run it with
 `nix develop --offline -c bun test tests/host/tools.test.ts`.
-
-OpenCode [decodes arguments](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/tool/runtime.ts#L88-L97)
-after the before hook. For object JSON Schema, declare each supplied field
-in `properties`, including nested fields, and give arrays a single `items`
-schema. GateGoblin rejects undeclared fields and unsupported [schema keywords](src/adapters/opencode/tools.ts)
-such as references and unions on supplied values. This prevents losing a field
-such as `dryRun` during decoding. For Effect, use a flat struct with string,
-boolean or number fields and no transformations. GateGoblin
-rejects Standard Schema validators, unverified Effect codecs, renamed tools
-and missing definitions. Recheck the Effect schema representation on upgrades.
-
-Before execution, GateGoblin checks a snapshot of the JSON arguments and
-their decoded keys and strings. A finding or failure blocks the call. The
-tool never receives a redacted substitute. OpenCode already records the
-model's original tool arguments and can send them again. Screening outgoing
-requests is [#18](https://github.com/nb-99/gategoblin/issues/18).
 
 GateGoblin checks text blocks individually, joined directly and joined with
 newlines. A split marker can become one redacted block. Inconsistent findings,
