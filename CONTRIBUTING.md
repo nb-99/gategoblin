@@ -257,8 +257,36 @@ across reload and shutdown, and blocked admission without the helper.
 Portable npm and Nix installation
 remain [separate work](https://github.com/nb-99/gategoblin/issues/20).
 
-Treat slash commands as unsupported. In an OpenCode 2.5.0 probe, `/goal`
-sent a synthetic marker to the provider and stored it in history unchanged.
+### Prompt admission
+
+On OpenCode 2.5.0, the [installed test](tests/host/installed.test.ts) for
+[#16](https://github.com/nb-99/gategoblin/issues/16) checks `session.prompt`
+at the inbox, the loopback provider and in history after restart. GateGoblin
+screens the prompt, file names, descriptions and decoded file contents.
+GateGoblin validates all fields before queuing one request. The scanner checks
+each field separately to preserve its detection context and the original
+fields together to detect repeats. This can double scan time for large files.
+Both passes share the five-second attempt limit and the scanner's match limit.
+A finding that crosses a field boundary or overlaps another finding ambiguously
+blocks the submission.
+Submit up to 32 inline `data:text/plain` files as UTF-8 without binary controls.
+Use percent encoding or canonical base64. The optional `;charset=utf-8`
+precedes `;base64`. All fields share 15 seconds and an 8 MiB limit, including
+one newline byte between decoded fields for the combined scan.
+
+OpenCode detects media from the bytes even when a file declares `text/plain`.
+GateGoblin rejects media signatures such as `%PDF-` and `GIF89a`. When updating
+the host, compare its [file](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/mime.ts)
+and [media](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/ai/src/utils/media-type.ts)
+checks with the [inline decoder](src/adapters/opencode/attachment.ts).
+
+The hook rejects other declared types, file and stored-media references, URI
+sources, mentions, skills and nonempty prompt metadata. OpenCode resolves
+references after the hook. A failed check blocks the entire submission.
+
+Treat other host versions, later plugin edits, synthetic messages and slash
+commands as unsupported. In an OpenCode 2.5.0 probe, `/goal` sent a synthetic
+marker to the provider and stored it in history unchanged.
 
 ## Prepare a release
 

@@ -99,6 +99,60 @@ function rig(
   };
 }
 
+test("invalid later fields and oversized batches never start a scan", async () => {
+  await using r = rig();
+  await r.advance(0);
+  for (const fields of [
+    ["prompt", "valid", "\ud800"],
+    ["é", "a".repeat(MAX_INPUT_BYTES - 2)],
+  ]) {
+    const pending = r.scanner.screenFields(fields);
+    expect(r.calls).toHaveLength(0);
+    expect((await pending).kind).toBe("failed");
+  }
+  expect(r.events.map((event) => event.attempts)).toEqual([0, 0]);
+});
+
+test("a batch holds one FIFO turn and retries every field together", async () => {
+  await using r = rig();
+  const fields = ["prompt", "body"];
+  const batch = r.scanner.screenFields(fields);
+  fields[1] = "changed";
+  const next = r.scan("next");
+  await r.advance(0);
+  await r.complete(10);
+  r.calls.at(-1)!.reply.reject(new Error("lost"));
+  await r.advance(100);
+  for (const expected of ["prompt", "body", "prompt\nbody", "next"]) {
+    expect(r.calls.at(-1)!.input).toBe(expected);
+    await r.complete(10);
+  }
+  expect(await batch).toEqual({ kind: "clean", fields: ["prompt", "body"] });
+  expect((await next).kind).toBe("clean");
+  expect(r.events.map((e) => e.attempts)).toEqual([2, 1]);
+  expect(r.events[1]!.largestBlockerMs).toBe(40);
+});
+
+test("a cancelled batch cannot continue on a replacement helper", async () => {
+  await using r = rig();
+  const abort = new AbortController();
+  const batch = r.scanner.screenFields(["a", "b", "c"], {
+    signal: abort.signal,
+  });
+  const next = r.scan("next");
+  await r.advance(0);
+  await r.complete(1);
+  const interrupted = r.calls.at(-1)!;
+  abort.abort();
+  await r.advance(0);
+  interrupted.reply.resolve(findings(interrupted.input));
+  await r.complete(1);
+  expect(await batch).toEqual({ kind: "failed" });
+  expect((await next).kind).toBe("clean");
+  expect(r.calls.map((c) => c.input)).toEqual(["a", "b", "next"]);
+  expect(r.events.map((e) => e.outcome)).toEqual(["cancelled", "clean"]);
+});
+
 test("notices explain blocked deliveries even when the display throws", async () => {
   const notices: string[] = [];
   const marker = syntheticMarkers[0];

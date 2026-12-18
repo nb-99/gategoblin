@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import * as fc from "fast-check";
 import { createSqliteHistoryStore } from "../src/adapters/diagnostics/sqlite-history.ts";
 import { createScanner } from "../src/adapters/scanner/service.ts";
@@ -120,6 +122,39 @@ test("the production helper preserves the delivery corpus and additional pattern
   }
 });
 
+test("fields preserve Unicode boundaries and redact contextual repeats across files", async () => {
+  const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
+  const value = createHash("sha256")
+    .update("example-16")
+    .digest("base64url")
+    .slice(0, 24);
+  try {
+    expect((await scanner.screen("content", [value])).kind).toBe("clean");
+    const result = await scanner.screenFields([
+      `🗝 token = ${value}\n`,
+      "",
+      value,
+      `\n${fixture}\n`,
+      "café",
+    ]);
+    expect(
+      result.kind === "redacted" &&
+        isDeepStrictEqual(result.fields, [
+          "🗝 token = [REDACTED]\n",
+          "",
+          "[REDACTED]",
+          "\n[REDACTED]\n",
+          "café",
+        ]),
+    ).toBeTrue();
+    expect((await scanner.screenFields(multiline.split("\n"))).kind).toBe(
+      "failed",
+    );
+  } finally {
+    await scanner.close();
+  }
+});
+
 test("only exact verified findings survive, including beside adjacent and repeated findings", async () => {
   const verified = new Map([["A", new Set([fixture])]]);
   const scanner = createScanner({
@@ -189,6 +224,12 @@ test("revocation after the helper replies still protects pending deliveries", as
       expect(verified.has("A")).toBeFalse();
       expect(result.kind).toBe(use === "content" ? "redacted" : "withheld");
     }
+    verified.set("A", new Set([fixture]));
+    const batch = await scanner.screenFields([`copy ${fixture}\n`, fixture]);
+    expect(
+      batch.kind === "redacted" &&
+        isDeepStrictEqual(batch.fields, ["copy [REDACTED]\n", "[REDACTED]"]),
+    ).toBeTrue();
   } finally {
     await scanner.close();
   }

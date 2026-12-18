@@ -1,7 +1,9 @@
 import type { Plugin } from "@opencode/plugin";
 import { fileURLToPath } from "node:url";
 import { createDiagnostics } from "../../diagnostics.ts";
-import { createScanner } from "../scanner/service.ts";
+import { createScanner, DEFAULT_TIMEOUT_MS } from "../scanner/service.ts";
+import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
+import { inlineText } from "./attachment.ts";
 
 // Resolve the matched helper from the installation, never from project options.
 const binary = fileURLToPath(
@@ -13,23 +15,58 @@ export default {
   async setup(ctx) {
     const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
     try {
-      await ctx.session.hook("prompt", async ({ prompt }) => {
-        // OpenCode resolves attachments after this hook. Only plain text has
-        // a verified admission path so far.
+      await ctx.session.hook("prompt", async ({ prompt, metadata }) => {
+        // OpenCode stores the edited draft and resolves references after this hook.
+        const files = prompt.files ?? [];
         if (
-          prompt.files?.length ||
+          (metadata && Object.keys(metadata).length) ||
           prompt.agents?.length ||
-          prompt.skills?.length
+          prompt.skills?.length ||
+          files.length > 32 ||
+          files.some((file) => file.mention || file.source?.type === "uri")
         )
           throw new Error(
-            "GateGoblin cannot screen attachments yet. Send plain text.",
+            "GateGoblin accepts plain prompts with up to 32 inline text files. Remove metadata, mentions and skills.",
           );
-        const result = await scanner.screen("content", [prompt.text]);
-        if (result.kind !== "clean" && result.kind !== "redacted")
+
+        // All fields share one admission budget, including time spent in the queue.
+        const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
+        let remaining = MAX_INPUT_BYTES;
+        const fields: string[] = [];
+        const edits: ((value: string) => void)[] = [];
+        function add(text: string, edit: (value: string) => void) {
+          remaining -= Buffer.byteLength(text) + (fields.length ? 1 : 0);
+          if (remaining < 0)
+            throw new Error("Reduce the prompt and its attachments to 8 MiB.");
+          fields.push(text);
+          edits.push(edit);
+        }
+
+        add(prompt.text, (value) => {
+          prompt.text = value;
+        });
+        for (const file of files) {
+          if (file.name !== undefined)
+            add(file.name, (value) => {
+              file.name = value;
+            });
+          if (file.description !== undefined)
+            add(file.description, (value) => {
+              file.description = value;
+            });
+          add(inlineText(file.uri, remaining), (value) => {
+            file.uri = `data:text/plain;base64,${Buffer.from(value).toString("base64")}`;
+          });
+        }
+        const result = await scanner.screenFields(fields, {
+          timeoutMs: deadline - performance.now(),
+        });
+        if (result.kind === "failed")
           throw new Error(
-            "GateGoblin could not screen the prompt. Check the scanner and retry.",
+            "GateGoblin could not screen the prompt. Check the attachments and scanner and retry.",
           );
-        prompt.text = result.text;
+        for (const [i, value] of result.fields.entries())
+          if (value !== fields[i]) edits[i]!(value);
       });
     } catch (error) {
       await scanner.close();

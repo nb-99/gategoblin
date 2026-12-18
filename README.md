@@ -3,9 +3,10 @@
 **Hoards secrets. Checks permissions. Has opinions.**
 
 GateGoblin is an experimental OpenCode server plugin. The development build
-screens plain text submitted through `session.prompt` and blocks attachments
-on that path. Slash commands such as `/goal` can bypass this hook. Tool calls,
-tool results and final model requests remain unprotected. There is no release yet.
+screens prompts and [inline text attachments](CONTRIBUTING.md#prompt-admission)
+submitted through `session.prompt`. It blocks other attachments there.
+Slash commands such as `/goal` can bypass this hook. Tool calls, tool results
+and final model requests remain unprotected. There is no release yet.
 
 ## Two planned jobs for one goblin
 
