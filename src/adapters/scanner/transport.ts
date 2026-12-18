@@ -2,7 +2,7 @@ import { isAbsolute } from "node:path";
 import type { ByteSpan, Findings } from "./findings.ts";
 
 export const MAX_INPUT_BYTES = 8 * 1024 * 1024;
-const MAX_SPANS = 65_536;
+export const MAX_SPANS = 65_536;
 const REQUEST_HEADER = 8;
 const RESPONSE_HEADER = 12;
 const SPAN_BYTES = 8;

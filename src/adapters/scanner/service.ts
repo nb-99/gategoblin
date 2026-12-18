@@ -1,9 +1,16 @@
 import { createHash } from "node:crypto";
 import type { ScanTiming } from "../../diagnostics.ts";
 import { decide, type ScreeningDecision } from "../../protection/screen.ts";
-import { render, type FixtureTrust } from "./findings.ts";
+import {
+  render,
+  renderFields,
+  type FieldDecision,
+  type ByteSpan,
+  type FixtureTrust,
+} from "./findings.ts";
 import {
   MAX_INPUT_BYTES,
+  MAX_SPANS,
   startHelper,
   type HelperTransport,
 } from "./transport.ts";
@@ -11,6 +18,8 @@ import {
 const capacity = 32;
 const byteBudget = 32 * 1024 * 1024;
 const attemptMs = 5000;
+const maxFields = 1 + 32 * 3; // Prompt and up to three fields per attachment.
+export const DEFAULT_TIMEOUT_MS = 15_000;
 const marker =
   "ghp_" + createHash("sha256").update("readiness").digest("hex").slice(0, 36);
 const control = "🗝 GateGoblin\r\nline two\0";
@@ -45,13 +54,15 @@ type Options = {
   launch?: typeof startHelper;
 };
 
+type ScanOptions = { signal?: AbortSignal; timeoutMs?: number };
+type Result = ScreeningDecision | FieldDecision;
 type Request = {
-  use: "action" | "content";
-  input: string;
+  use: "action" | "content" | "fields";
+  inputs: readonly string[];
   bytes: number;
   deadline: number;
   signal: AbortSignal | undefined;
-  resolve: (decision: ScreeningDecision) => void;
+  resolve: (decision: Result) => void;
   dispose: () => void;
   timing: ScanTiming;
   since: number;
@@ -151,7 +162,7 @@ export function createScanner(options: Options) {
   function finish(
     request: Request,
     outcome: ScanTiming["outcome"],
-    result: ScreeningDecision = { kind: "failed" },
+    result: Result = { kind: "failed" },
   ) {
     const index = queue.indexOf(request);
     if (index < 0) return;
@@ -233,13 +244,40 @@ export function createScanner(options: Options) {
     stopTimer = after(attemptMs, () => {
       if (request === queue[0]) interrupt(current);
     });
-    let result: ScreeningDecision;
+    let result: Result;
     try {
-      const findings = await current.scan(request.input);
-      if (current !== helper || request !== queue[0]) return;
-      // Revocation applies until settlement. Do not yield after reading trust.
-      const output = render(request.input, findings, options.trust);
-      result = decide(request.use, request.input, output);
+      const { inputs, use } = request;
+      if (use === "fields") {
+        // Retain offsets only. The last scan supplies all bytes for rendering.
+        const individual: (readonly ByteSpan[])[] = [];
+        let count = 0;
+        for (const field of inputs) {
+          const spans =
+            inputs.length > 1 && field ? (await current.scan(field)).spans : [];
+          if (current !== helper || request !== queue[0]) return;
+          count += spans.length;
+          if (count > MAX_SPANS) break;
+          individual.push(spans);
+        }
+        if (count > MAX_SPANS) result = { kind: "failed" };
+        else {
+          const combined = await current.scan(inputs.join("\n"));
+          if (current !== helper || request !== queue[0]) return;
+          // Revocation applies until settlement. Do not yield after reading trust.
+          result = renderFields(
+            inputs,
+            individual,
+            combined,
+            MAX_SPANS,
+            options.trust,
+          );
+        }
+      } else {
+        const input = inputs[0]!;
+        const findings = await current.scan(input);
+        if (current !== helper || request !== queue[0]) return;
+        result = decide(use, input, render(input, findings, options.trust));
+      }
     } catch {
       return interrupt(current);
     }
@@ -294,49 +332,72 @@ export function createScanner(options: Options) {
     if (queue.length === 1) void dispatch();
   }
 
+  function submit(
+    use: "fields",
+    chunks: readonly string[],
+    options?: ScanOptions,
+  ): Promise<FieldDecision>;
+  function submit(
+    use: "content" | "action",
+    chunks: readonly string[],
+    options?: ScanOptions,
+  ): Promise<ScreeningDecision>;
+  function submit(
+    use: Request["use"],
+    chunks: readonly string[],
+    { signal, timeoutMs = DEFAULT_TIMEOUT_MS }: ScanOptions = {},
+  ): Promise<Result> {
+    const reject = (reason: ScanTiming["outcome"]) => {
+      record(timing(reason));
+      if (reason !== "unavailable") notify(reason);
+      return Promise.resolve<ScreeningDecision>({ kind: "failed" });
+    };
+    if (closed) return reject("closed");
+    if (signal?.aborted) return reject("cancelled");
+    if (!(timeoutMs > 0 && timeoutMs <= 2_147_483_647))
+      return reject("expired");
+    if (!verifiedOnce && !helper) return reject("unavailable");
+    if (queue.length >= capacity) return reject("overloaded");
+    const deadline = now() + timeoutMs;
+    const limit = Math.min(MAX_INPUT_BYTES, byteBudget - reserved);
+    if (use === "fields" && (!chunks.length || chunks.length > maxFields))
+      return reject("overloaded");
+    // Unlike chunks of one delivery, distinct fields must not extend a
+    // token at the end of the preceding field. Reserve the separating LFs.
+    const bytes =
+      measure(chunks, limit) + (use === "fields" ? chunks.length - 1 : 0);
+    if (bytes > limit) return reject("overloaded");
+    const inputs = use === "fields" ? [...chunks] : [chunks.join("")];
+    if (inputs.some((input) => !input.isWellFormed())) return reject("failed");
+    const since = now();
+    if (since >= deadline) return reject("expired");
+    const { promise, resolve } = Promise.withResolvers<Result>();
+    enqueue({
+      use,
+      inputs,
+      bytes,
+      signal,
+      deadline,
+      since,
+      blockerMs: 0,
+      timing: timing("failed"),
+      resolve,
+      dispose: () => {},
+    });
+    return promise;
+  }
+
   start();
   return {
     screen(
-      use: Request["use"],
+      use: "action" | "content",
       chunks: readonly string[],
-      {
-        signal,
-        timeoutMs = 15000,
-      }: { signal?: AbortSignal; timeoutMs?: number } = {},
-    ): Promise<ScreeningDecision> {
-      const reject = (reason: ScanTiming["outcome"]) => {
-        record(timing(reason));
-        if (reason !== "unavailable") notify(reason);
-        return Promise.resolve<ScreeningDecision>({ kind: "failed" });
-      };
-      if (closed) return reject("closed");
-      if (signal?.aborted) return reject("cancelled");
-      if (!(timeoutMs > 0 && timeoutMs <= 2_147_483_647))
-        return reject("expired");
-      if (!verifiedOnce && !helper) return reject("unavailable");
-      if (queue.length >= capacity) return reject("overloaded");
-      const deadline = now() + timeoutMs;
-      const limit = Math.min(MAX_INPUT_BYTES, byteBudget - reserved);
-      const bytes = measure(chunks, limit);
-      if (bytes > limit) return reject("overloaded");
-      const input = chunks.join("");
-      if (!input.isWellFormed()) return reject("failed");
-      const since = now();
-      if (since >= deadline) return reject("expired");
-      const { promise, resolve } = Promise.withResolvers<ScreeningDecision>();
-      enqueue({
-        use,
-        input,
-        bytes,
-        signal,
-        deadline,
-        since,
-        blockerMs: 0,
-        timing: timing("failed"),
-        resolve,
-        dispose: () => {},
-      });
-      return promise;
+      options?: ScanOptions,
+    ) {
+      return submit(use, chunks, options);
+    },
+    screenFields(fields: readonly string[], options?: ScanOptions) {
+      return submit("fields", fields, options);
     },
     close() {
       if (!closed) {

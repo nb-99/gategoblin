@@ -149,7 +149,7 @@ test("the installed plugin screens prompts and owns one helper per lifecycle", a
       await blocked(
         api(`${session}/prompt`, {
           text: "Read the attachment.",
-          files: [{ uri: `data:text/plain,${marker}` }],
+          files: [{ uri: `data:application/octet-stream,${marker}` }],
         }),
       );
       await api("location/reload", {});
@@ -175,6 +175,201 @@ test("the installed plugin screens prompts and owns one helper per lifecycle", a
       await blocked(api(`${session}/prompt`, { text: marker }));
     });
     expect(received).toEqual([true, true, true]);
+  } finally {
+    await provider.stop(true);
+  }
+}, 60000);
+
+test("admission screens inline text before the inbox, history and provider", async () => {
+  using temp = mkdtempDisposableSync(join(tmpdir(), "admission-"));
+  const root = realpathSync(temp.path);
+  const plugin = install(root);
+  const [promptMarker, fileMarker, multiline] = syntheticMarkers;
+  const base64 = (text: string) => Buffer.from(text).toString("base64");
+  const notes = `café + 100%\r\nkey: ${fileMarker}`;
+  const profile = `profile: demo\n${multiline}\nregion: eu\n`;
+  const control = "benign: café + 50%\r\nsecond line 🗝";
+  const input = {
+    text: `Compare ${promptMarker} with ghp_example.`,
+    files: [
+      {
+        name: "notes.txt",
+        uri: `data:text/plain,${encodeURIComponent(notes)}`,
+      },
+      {
+        name: `profile ${promptMarker}`,
+        description: `example ${fileMarker}`,
+        source: { type: "inline" },
+        uri: `data:text/plain;charset=utf-8;base64,${base64(profile)}`,
+      },
+      {
+        name: "control.txt",
+        uri: `data:text/plain,${encodeURIComponent(control)}`,
+      },
+    ],
+  };
+  const text = "Compare [REDACTED] with ghp_example.";
+  const expected = [
+    { name: "notes.txt", content: "café + 100%\r\nkey: [REDACTED]" },
+    {
+      name: "profile [REDACTED]",
+      description: "example [REDACTED]",
+      content: "profile: demo\n[REDACTED]\nregion: eu\n",
+    },
+    { name: "control.txt", content: control },
+  ];
+  const recovery = "New request after scanner recovery.";
+  function clean(value: unknown) {
+    const json = JSON.stringify(value);
+    return ![...syntheticMarkers, base64(profile), base64(notes)].some((s) =>
+      json.includes(JSON.stringify(s).slice(1, -1)),
+    );
+  }
+  function stored(value: unknown) {
+    if (!record(value) || value.text !== text || !Array.isArray(value.files))
+      return false;
+    const files: unknown[] = value.files;
+    return (
+      files.length === expected.length &&
+      expected.every((want, i) => {
+        const file = files[i];
+        return (
+          record(file) &&
+          file.name === want.name &&
+          file.description === want.description &&
+          file.mime === "text/plain" &&
+          file.data === base64(want.content)
+        );
+      })
+    );
+  }
+  const received: boolean[] = [];
+  const deliveries = [
+    [
+      text,
+      ...expected.flatMap((file) => [
+        file.name,
+        file.description,
+        file.content,
+      ]),
+    ],
+    [recovery],
+  ];
+  const provider = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const index = received.push(false) - 1;
+      const body: unknown = await request.json();
+      const parts = deliveries[index];
+      received[index] =
+        parts !== undefined &&
+        clean(body) &&
+        record(body) &&
+        Array.isArray(body.messages) &&
+        body.messages.some(
+          (m: unknown) =>
+            record(m) &&
+            m.role === "user" &&
+            parts.every(
+              (part) => part === undefined || containsText(m.content, part),
+            ),
+        );
+      return reply(false);
+    },
+  });
+  try {
+    const options = project(
+      root,
+      `http://127.0.0.1:${provider.port}/v1`,
+      fileMarker,
+      plugin,
+    );
+    const { session, rejected } = await withServer(options, async (api) => {
+      const session = await createSession(api);
+      const receipt = await api(`${session}/prompt`, input);
+      expect(
+        clean(receipt) &&
+          record(receipt) &&
+          record(receipt.data) &&
+          stored(receipt.data.payload),
+      ).toBeTrue();
+      await api(`experimental/${session}/wait`, {});
+      expect(received).toEqual([true]);
+      const rejected = await createSession(api);
+      const inline = input.files[0]!;
+      const lines = multiline.split("\n");
+      const end = lines.pop()!;
+      await blocked(
+        api(`${rejected}/prompt`, {
+          text: lines.join("\n"),
+          files: [{ uri: `data:text/plain,${encodeURIComponent(end)}` }],
+        }),
+      );
+      for (const file of [
+        { uri: `file://${options.cwd}/sample.txt` },
+        { uri: `media:${"0".repeat(64)}` },
+        { uri: "data:text/plain,%FF" },
+        { uri: "data:text/plain;base64,/w==" },
+        { uri: "data:text/plain;base64,YQ" },
+        { uri: "data:text/plain,%00binary" },
+        { uri: "data:text/plain,%25PDF-1.4%20example" },
+        { uri: `data:text/plain;base64,${base64("GIF89a example")}` },
+        { uri: "data:text/plain,RIFF1234WAVE" },
+        { uri: `data:text/plain,${encodeURIComponent("🗝ftypisom")}` },
+        { ...inline, source: { type: "uri", uri: `file:///${fileMarker}` } },
+        { ...inline, mention: { start: 0, end: 4, text: fileMarker } },
+      ]) {
+        await blocked(
+          api(`${rejected}/prompt`, {
+            text: input.text,
+            files: [inline, file],
+          }),
+        );
+      }
+      for (const extra of [
+        { metadata: { sample: fileMarker } },
+        { agents: [{ name: "build" }] },
+        { skills: [{ id: "example" }] },
+        { files: Array(33).fill(inline) },
+      ])
+        await blocked(
+          api(`${rejected}/prompt`, { text: input.text, ...extra }),
+        );
+      return { session, rejected };
+    });
+    const binary = join(plugin, "bin/gategoblin-scanner");
+    renameSync(binary, join(root, "unavailable"));
+    const outage = await withServer(options, async (api) => {
+      const history = await api(`${session}/message`);
+      expect(
+        clean(history) &&
+          record(history) &&
+          Array.isArray(history.data) &&
+          history.data.some(
+            (m: unknown) => record(m) && m.type === "user" && stored(m),
+          ),
+      ).toBeTrue();
+      const outage = await createSession(api);
+      await blocked(api(`${outage}/prompt`, input));
+      return outage;
+    });
+    renameSync(join(root, "unavailable"), binary);
+    await withServer(options, async (api) => {
+      for (const path of [rejected, outage]) {
+        for (const endpoint of ["message", "inbox"]) {
+          const result = await api(`${path}/${endpoint}`);
+          expect(
+            record(result) &&
+              Array.isArray(result.data) &&
+              result.data.length === 0,
+          ).toBeTrue();
+        }
+      }
+      await api(`${outage}/prompt`, { text: recovery });
+      await api(`experimental/${outage}/wait`, {});
+    });
+    expect(received).toEqual([true, true]);
   } finally {
     await provider.stop(true);
   }
