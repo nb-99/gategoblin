@@ -10,10 +10,12 @@ at `execute.before` and screens terminal text results and errors that reach
 `execute.after`. OpenCode owns argument repair and validation. Values created
 after the first hook are outside the input check. Malformed or incomplete
 tool arguments can appear in parser errors that bypass both hooks.
-Slash commands such as `/goal`, Code Mode, live tool progress, permission
-previews, errors from earlier tool hooks and final model requests remain
-unprotected. OpenCode can resend the original name and arguments of a blocked
-call.
+
+GateGoblin also screens [outgoing model requests](CONTRIBUTING.md#outgoing-model-requests)
+on two tested text routes, including retries. This cannot remove content
+already displayed or stored. Slash commands such as `/goal`, Code Mode, live
+tool progress, permission previews and errors from earlier hooks remain
+unsupported.
 There is no release yet.
 
 ## Two planned jobs for one goblin
@@ -28,7 +30,7 @@ whenever GateGoblin is loaded. Permission review is off by default.
   user asked for. If the evidence is unclear, leave the decision to the user.
 
 The design lets ordinary assistant replies stream to the user and enter local
-history unchanged. GateGoblin will screen that text when a tool or model
+history unchanged. GateGoblin screens that text when a supported tool or model
 request reuses it.
 
 The design supports secret protection without an external sandbox. The

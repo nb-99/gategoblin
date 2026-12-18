@@ -4,6 +4,7 @@ import {
   decide,
   decideAction,
   MAX_FIELDS,
+  MAX_REQUEST_FIELDS,
   type ScreeningDecision,
 } from "../../protection/screen.ts";
 import {
@@ -352,6 +353,7 @@ export function createScanner(options: Options) {
     use: "fields",
     chunks: readonly string[],
     options?: ScanOptions,
+    maxFields?: number,
   ): Promise<FieldDecision>;
   function submit(
     use: "content" | "action" | "arguments",
@@ -362,6 +364,7 @@ export function createScanner(options: Options) {
     use: Request["use"],
     chunks: readonly string[],
     { signal, timeoutMs = DEFAULT_TIMEOUT_MS }: ScanOptions = {},
+    maxFields = MAX_FIELDS,
   ): Promise<Result> {
     const reject = (reason: ScanTiming["outcome"]) => {
       record(timing(reason));
@@ -377,7 +380,7 @@ export function createScanner(options: Options) {
     const deadline = now() + timeoutMs;
     const limit = Math.min(MAX_INPUT_BYTES, byteBudget - reserved);
     const batch = use === "fields" || use === "arguments";
-    if (batch && chunks.length > MAX_FIELDS) return reject("field-limit");
+    if (batch && chunks.length > maxFields) return reject("field-limit");
     if (batch && !chunks.length) return reject("overloaded");
     // Unlike chunks of one delivery, distinct fields must not extend a
     // token at the end of the preceding field. Reserve the separating LFs.
@@ -418,6 +421,9 @@ export function createScanner(options: Options) {
     },
     screenFields(fields: readonly string[], options?: ScanOptions) {
       return submit("fields", fields, options);
+    },
+    screenRequestFields(fields: readonly string[], options?: ScanOptions) {
+      return submit("fields", fields, options, MAX_REQUEST_FIELDS);
     },
     // The first field is the action. Decoded fields supply additional context.
     screenArguments(fields: readonly string[], options?: ScanOptions) {

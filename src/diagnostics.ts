@@ -1,4 +1,7 @@
-import { MAX_FIELDS, type ScreeningDecision } from "./protection/screen.ts";
+import {
+  MAX_REQUEST_FIELDS,
+  type ScreeningDecision,
+} from "./protection/screen.ts";
 
 export const HISTORY_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 export const HISTORY_MAX_RECORDS = 1_000_000;
@@ -95,7 +98,7 @@ export function validateScanTiming(input: unknown): ScanTiming | null {
     largestBlockerMs > queueMs ||
     !nonNeg(fieldsScanned) ||
     !Number.isInteger(fieldsScanned) ||
-    fieldsScanned > MAX_FIELDS ||
+    fieldsScanned > MAX_REQUEST_FIELDS ||
     (attempts === 0 && fieldsScanned !== 0) ||
     (outcome === "field-limit" && attempts !== 0) ||
     (attempts !== 0 && attempts !== 1 && attempts !== 2) ||

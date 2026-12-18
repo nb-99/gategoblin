@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import * as fc from "fast-check";
 import { createSqliteHistoryStore } from "../src/adapters/diagnostics/sqlite-history.ts";
+import { registerRequestScreening } from "../src/adapters/opencode/requests.ts";
 import { jsonSnapshot } from "../src/adapters/opencode/tool-json.ts";
 import {
   registerToolScreening,
@@ -28,6 +29,93 @@ import { patterns } from "./scanners/patterns.ts";
 
 const binary = executable("GATEGOBLIN_TEST_SCANNER");
 const [fixture, other, multiline] = syntheticMarkers;
+
+test("request hooks preserve clean bytes and withhold lossy or unverifiable payloads", async () => {
+  type Session = Parameters<typeof registerRequestScreening>[0];
+  const hooks = new Map<string, (event: unknown) => Promise<void>>();
+  const session = {
+    hook(name: string, fn: (event: unknown) => Promise<void>) {
+      hooks.set(name, fn);
+    },
+  };
+  const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
+  try {
+    await registerRequestScreening(session as Session, scanner);
+    const send = hooks.get("experimental.ws.send")!;
+    const http = hooks.get("http.request")!;
+    const original = JSON.stringify({
+      type: "response.create",
+      input: "café 🗝\r\ncontrol",
+      temperature: 0.25,
+    });
+    const clean = { frame: original };
+    await send(clean);
+    expect(clean.frame).toBe(original);
+    const marked = {
+      frame: JSON.stringify({
+        input: `context\n${multiline}\nend`,
+        metadata: { note: fixture },
+      }),
+    };
+    await send(marked);
+    expect(
+      marked.frame ===
+        JSON.stringify({
+          input: "context\n[REDACTED]\nend",
+          metadata: { note: "[REDACTED]" },
+        }),
+    ).toBeTrue();
+    const contextual = createHash("sha256")
+      .update("example-16")
+      .digest("base64url")
+      .slice(0, 24);
+    const split = (text: string) => ({
+      role: "assistant",
+      content: [
+        { type: "text", text: text.slice(0, 12) },
+        { type: "text", text: text.slice(12) },
+      ],
+    });
+    for (const frame of [
+      `{"input":"${fixture}","input":"clean"}`,
+      `{"input":"${fixture}","n":9007199254740993}`,
+      JSON.stringify({ [fixture]: "key" }),
+      JSON.stringify({ model: fixture, input: "prompt" }),
+      JSON.stringify({ messages: [split(fixture)] }),
+      // Removing the assignment makes a second scan blind to the split repeat.
+      JSON.stringify({
+        messages: [
+          split(contextual),
+          { role: "user", content: `token = "${contextual}"` },
+        ],
+      }),
+      `{"input":"${fixture}`,
+    ]) {
+      const failure = await send({ frame }).catch((error: unknown) => error);
+      expect(
+        failure instanceof Error && !failure.message.includes(fixture),
+      ).toBeTrue();
+    }
+    for (const [type, body] of [
+      ["application/octet-stream", original],
+      ["application/json", new Uint8Array([0xc0, 0x80])],
+      ["application/json", `{"input":"${fixture}`],
+    ] as const) {
+      const event: { request: Request; response?: Response } = {
+        request: new Request("http://127.0.0.1/", {
+          method: "POST",
+          headers: { "content-type": type },
+          body,
+        }),
+      };
+      await http(event);
+      expect(event.response?.status).toBe(403);
+      expect((await event.response!.text()).includes(fixture)).toBeFalse();
+    }
+  } finally {
+    await scanner.close();
+  }
+});
 
 test("a scan submitted by diagnostics runs exactly once", async () => {
   const events: ScanTiming[] = [];
@@ -318,6 +406,36 @@ test("oversized tool snapshots report one field-limit rejection without scanning
       { outcome: "clean", attempts: 1, fieldsScanned: 512 },
       { outcome: "field-limit", attempts: 0, fieldsScanned: 0 },
       { outcome: "field-limit", attempts: 0, fieldsScanned: 0 },
+    ]);
+  } finally {
+    await scanner.close();
+  }
+});
+
+test("one model batch covers contextual repeats across a full history and rejects overflow", async () => {
+  const diagnostics = createDiagnostics();
+  const scanner = createScanner({ binary, diagnostics });
+  try {
+    const token = createHash("sha256")
+      .update("example-16")
+      .digest("base64url")
+      .slice(0, 24);
+    const fields = [
+      `token = "${token}"`,
+      ...Array.from({ length: 4094 }, (_, i) => `record-${i}.txt`),
+      `echo: ${token}`,
+    ];
+    const outcome = await scanner.screenRequestFields(fields);
+    expect(
+      outcome.kind === "redacted" &&
+        outcome.fields.at(-1) === "echo: [REDACTED]",
+    ).toBeTrue();
+    expect((await scanner.screenRequestFields([...fields, "extra"])).kind).toBe(
+      "failed",
+    );
+    expect(diagnostics.snapshot()).toMatchObject([
+      { outcome: "redacted", fieldsScanned: 4096, attempts: 1 },
+      { outcome: "field-limit", fieldsScanned: 0, attempts: 0 },
     ]);
   } finally {
     await scanner.close();

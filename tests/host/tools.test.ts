@@ -15,30 +15,27 @@ import { failureReport } from "../property-failure.ts";
 import { syntheticMarkers } from "../screening-corpus.ts";
 import { install } from "./install.ts";
 import { completion } from "./provider.ts";
-import { createSession, project, record, withServer } from "./server.ts";
+import {
+  createSession,
+  project,
+  record,
+  sessionEvents,
+  withServer,
+} from "./server.ts";
 
 // Observe the same live events that drive the client, independently of history.
-async function* toolEvents(response: Response) {
-  let buffer = "";
-  for await (const chunk of response.body!.pipeThrough(
-    new TextDecoderStream(),
-  )) {
-    buffer += chunk;
-    const lines = buffer.split("\n");
-    buffer = lines.pop()!;
-    for (const line of lines) {
-      if (!line.startsWith("data: ")) continue;
-      const event: unknown = JSON.parse(line.slice(6));
-      if (!record(event)) continue;
-      if (event.type === "session.tool.progress")
-        throw new Error("Unexpected tool progress");
-      if (
-        event.type === "permission.asked" ||
-        event.type === "session.tool.success" ||
-        event.type === "session.tool.failed"
-      )
-        yield event.data;
-    }
+async function* toolEvents(response: Response, deltas: string[]) {
+  for await (const event of sessionEvents(response)) {
+    if (event.type === "session.text.delta" && record(event.data))
+      deltas.push(String(event.data.delta));
+    if (event.type === "session.tool.progress")
+      throw new Error("Unexpected tool progress");
+    if (
+      event.type === "permission.asked" ||
+      event.type === "session.tool.success" ||
+      event.type === "session.tool.failed"
+    )
+      yield event.data;
   }
 }
 
@@ -76,6 +73,7 @@ async function verifyReplay(
 
 type Case = {
   recordId: string;
+  reply?: string[];
   call?: { name: string; input: object | string };
   extraArgs?: Record<string, unknown>;
   expectedInput?: Record<string, unknown>;
@@ -125,16 +123,20 @@ async function verifyTools(
     outdir: tool,
   });
   const attempts = join(root, "attempts");
+  const armed = join(root, "armed");
   if (fault) {
     const binary = join(plugin, "bin/gategoblin-scanner");
     renameSync(binary, binary + ".real");
-    // Only the target argument, reassembled result or error has this length.
+    // Fail both tool attempts. The outgoing check sees the original argument
+    // again in history and must be able to scan it after recovery.
     writeHelper(
       binary,
       `${passReadiness}
-      if (length === ${auth.length}) {
+      if (length === ${auth.length} && await Bun.file(${JSON.stringify(armed)}).exists()) {
         const fs = await import("node:fs");
-        fs.appendFileSync(${JSON.stringify(attempts)}, "x");
+        const path = ${JSON.stringify(attempts)};
+        fs.appendFileSync(path, "x");
+        if (fs.statSync(path).size % 2 === 0) fs.unlinkSync(${JSON.stringify(armed)});
         clean.writeUInt32BE(0);
       }
       await Bun.write(Bun.stdout, clean);
@@ -166,10 +168,12 @@ async function verifyTools(
         });
       }
       requests.push(await request.json());
+      if (fault && requests.length === 1) writeFileSync(armed, "");
       return completion(
         requests.length === 1
           ? {
               id: `lookup_${index}`,
+              ...(sample.reply && { reply: sample.reply }),
               ...(sample.call ??
                 (sample.deniedRead
                   ? { name: "read", input: { path: sample.recordId } }
@@ -199,7 +203,8 @@ async function verifyTools(
       ...(mode === "early" && { FIXTURE_EARLY_ERROR: unsafe }),
     });
     const sessions = await withServer(options, async (api, _, events) => {
-      const stream = toolEvents(await events());
+      const deltas: string[] = [];
+      const stream = toolEvents(await events(), deltas);
       const sessions: string[] = [];
       try {
         for (const sample of cases) {
@@ -256,6 +261,18 @@ async function verifyTools(
           expect(terminalText(event, sample) === expected).toBeTrue();
           expect(requests.length).toBe(2);
           checkDelivery(requests, sample);
+          expect(JSON.stringify(requests).includes(unsafe)).toBeFalse();
+          if (sample.reply) {
+            expect(deltas.join("").includes(sample.reply.join(""))).toBeTrue();
+            expect(
+              JSON.stringify(requests[1]).includes("example [REDACTED]; end"),
+            ).toBeTrue();
+          }
+          if (
+            sample.recordId === "repaired" ||
+            sample.recordId.includes(contextual)
+          )
+            expect(JSON.stringify(requests).includes(contextual)).toBeFalse();
           const next = requests[1];
           if (!record(next) || !Array.isArray(next.messages))
             throw new Error("Missing model reuse");
@@ -287,6 +304,10 @@ async function verifyTools(
         const history = await api(`${session}/message`);
         const sample = cases[i]!;
         checkDelivery(history, sample);
+        if (sample.reply)
+          expect(
+            JSON.stringify(history).includes(sample.reply.join("")),
+          ).toBeTrue();
         if (!record(history) || !Array.isArray(history.data))
           throw new Error("Missing history");
         const expected = sample.text.replaceAll(auth, "[REDACTED]");
@@ -484,6 +505,9 @@ test("installed tool screening protects execution, client events, history and re
     ...[unsafe, syntheticMarkers[2], `token = "${contextual}"`].map(
       (recordId) => ({
         recordId,
+        ...(recordId === unsafe && {
+          reply: [`example ${unsafe.slice(0, 9)}`, `${unsafe.slice(9)}; end`],
+        }),
         blocked: true,
         error: true,
         text: "Revise the tool name or arguments to remove flagged values.",
@@ -524,13 +548,19 @@ test("parser and earlier hook errors bypass screening, but an earlier accessor i
       {
         recordId: "malformed",
         call: { name: "lookup", input: malformed },
-        provider: unsafe,
+        provider: "[REDACTED]",
         blocked: true,
         error: true,
         text: `The tool input could not be parsed as JSON, so the call was not executed. Reissue the call with valid JSON arguments.\n\nInput excerpt (first ${malformed.length} of ${malformed.length} characters):\n${malformed}`,
       },
       // OpenCode 2.5.0 skips GateGoblin entirely on an earlier rejection.
-      { recordId: "early", blocked: true, error: true, text: unsafe },
+      {
+        recordId: "early",
+        blocked: true,
+        error: true,
+        text: unsafe,
+        provider: "[REDACTED]",
+      },
       {
         recordId: "lazy",
         blocked: true,

@@ -302,8 +302,8 @@ OpenCode resolves references after the hook. A failed check blocks the entire
 submission.
 
 Treat other host versions, later plugin edits, synthetic messages and slash
-commands as unsupported. In an OpenCode 2.5.0 probe, `/goal` sent a synthetic
-marker to the provider and stored it in history unchanged.
+commands as unsupported. In an OpenCode 2.5.0 probe before outbound screening,
+`/goal` sent a synthetic marker to the provider and stored it unchanged.
 
 ### Tool execution and results
 
@@ -320,14 +320,14 @@ hide values from the scanner, so GateGoblin refuses them.
 
 OpenCode can remove undeclared fields before the hook and [decode arguments](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/tool/runtime.ts#L88-L97)
 after it. GateGoblin cannot see secrets created by a later decoder. OpenCode
-can also store and resend the original call, even when execution was blocked.
-Screening outgoing requests is [#18](https://github.com/nb-99/gategoblin/issues/18).
+can also store the original call, even when execution was blocked. Check
+[outgoing model requests](#outgoing-model-requests) separately.
 
 Malformed or incomplete tool arguments can bypass both hooks. OpenCode's
 [parser error](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/session/runner/publish-stream-event.ts#L652-L660)
 can include up to 2,048 characters of raw input. The installed test confirms
-that a synthetic marker in malformed JSON reaches the client, stored history
-and the provider in that error. GateGoblin cannot screen this path.
+that a synthetic marker in malformed JSON reaches the client and stored
+history. The outgoing HTTP check redacts it before the provider receives it.
 
 In protected deployments, deny the `edit` permission for paths where `write`
 or `edit` would ask for approval. Both tools can include existing file text
@@ -349,8 +349,7 @@ GateGoblin cannot enforce this restriction, even with Code Mode disabled.
 Disable other plugins whose tool hooks can throw or reject with unscreened
 text. If an earlier `execute.before` hook rejects, OpenCode skips the remaining
 hooks and `execute.after`. Even with GateGoblin last, the error can reach the
-client, history and the next model request. GateGoblin cannot enforce this
-restriction.
+client and history. GateGoblin cannot enforce this restriction.
 
 The [installed test](tests/host/tools.test.ts) for [#17](https://github.com/nb-99/gategoblin/issues/17)
 captures calls to a loopback service with synthetic authentication. It checks
@@ -388,6 +387,61 @@ live progress, including `shell`. OpenCode publishes
 [progress](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/session/runner/publish-stream-event.ts#L585-L596)
 before the result hook and can include it in failed calls. Provider-hosted
 tools, Code Mode, durable calls and later hook edits are unsupported.
+
+### Outgoing model requests
+
+Run `nix develop --offline -c bun test tests/host/requests.test.ts` to check
+[#18](https://github.com/nb-99/gategoblin/issues/18) on OpenCode 2.5.0. The
+[installed tests](tests/host/requests.test.ts) capture primary text requests
+on two independent loopback routes:
+
+- OpenAI-compatible Chat Completions over HTTP, including a retry after 429.
+- OpenAI Responses over WebSocket, including a full replay after the provider
+  rejects a continuation. A continuation can reference provider-held state
+  without transmitting the previous answer again.
+
+List GateGoblin after all other `http.request` and `experimental.ws.send`
+hooks. GateGoblin checks the final JSON body or frame on each attempt. It
+leaves transport credentials in headers. A split reply stays intact in the
+client stream and history after restart. The provider gets the redacted text
+on replay. If the helper fails twice, the affected payload never arrives.
+A fresh request in the same session can succeed after recovery.
+
+Use UTF-8 JSON as serialized by `JSON.stringify`. The scanner checks structured
+context, decoded keys and strings, embedded JSON objects and arrays, and
+text blocks joined within each `content` array. On Responses replays, it
+also joins adjacent assistant items. A single match spanning commentary
+and the final answer gets a replacement in each affected item. GateGoblin
+withholds ambiguous edits. If the scanner flags `prompt_cache_key`, the
+plugin drops that optional field so unrelated sessions do not share the
+same replacement key. It checks the rewritten payload again within the
+original 15 seconds.
+
+Each check allows 4,096 fields, 65,536 JSON values and 8 MiB across all
+views. The 512-field limit for a single tool blocked the follow-up after
+120 reads in the installed test. Model requests use a larger batch so the
+scanner can still find repeated values across the entire history. A history
+over budget can block every later turn. Start a new session in that case.
+
+The byte limit applies to scanner input, not the wire size. In a macOS ARM64
+probe, a 1.6 MiB JSON tool response used about 5.7 MiB of the 32 MiB queue.
+The helper checked each field separately and then all fields together. It
+received 7.3 times the wire bytes for a clean request and 14.5 times after
+redaction. A 2.5 MiB request with a larger JSON response exceeded the limit.
+
+Treat other providers, non-text inputs, URLs, headers, later edits and
+requests outside primary turns as unsupported.
+
+In a separate installed probe on 2.5.0 and 2.6.4, a refused WebSocket
+handshake led to one HTTP `/v1/responses` request. Both hosts sent the
+redacted marker and benign control. Other fallback paths remain unverified.
+
+To include OpenCode 2.6.4, set `OPENCODE_TEST_HOST_26` to its absolute
+executable path before running the test. A second plugin injects a reminder
+through `experimental.step`. With either plugin order, the reminder bypasses
+prompt admission and remains in local history. Both transports redact the
+marker before delivery, including on retry. This test does not change the
+pinned host.
 
 ## Prepare a release
 

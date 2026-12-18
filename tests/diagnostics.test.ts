@@ -68,7 +68,7 @@ test("validates allowlisted fields and rejects unapproved fields and synthetic m
     { ...makeTiming(), attempts: 3 },
     { ...makeTiming(), attempts: 0, fieldsScanned: 1 },
     makeTiming({ outcome: "field-limit" }),
-    ...[-1, 1.5, 513, syntheticMarkers[0]].map((fieldsScanned) => ({
+    ...[-1, 1.5, 4097, syntheticMarkers[0]].map((fieldsScanned) => ({
       ...makeTiming(),
       fieldsScanned,
     })),
