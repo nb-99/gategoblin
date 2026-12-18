@@ -122,6 +122,90 @@ test("request hooks preserve clean bytes and withhold lossy or unverifiable payl
   }
 });
 
+test("request hooks reject unsupported HTTP bodies and enforce byte and value budgets before scanning", async () => {
+  const { session, scanner, hooks } = requestHooks();
+  try {
+    let scans = 0;
+    await registerRequestScreening(session, {
+      ...scanner,
+      screenRequestFields(fields, options) {
+        scans++;
+        return scanner.screenRequestFields(fields, options);
+      },
+    });
+    const http = hooks.get("http.request")!;
+    const send = hooks.get("experimental.ws.send")!;
+    const url = "http://127.0.0.1/v1/responses";
+    const headers = { "content-type": "application/json" };
+    async function refused(init: RequestInit) {
+      const request = new Request(url, { method: "POST", headers, ...init });
+      const event: { request: Request; response?: Response } = { request };
+      await http(event);
+      expect(event.response?.status).toBe(403);
+      expect(event.request === request).toBeTrue();
+    }
+    await refused({});
+    await refused({ body: "" });
+    await refused({ method: "PUT", body: "{}" });
+    await refused({
+      headers: { ...headers, "content-encoding": "gzip" },
+      body: "{}",
+    });
+    const limit = 8 * 1024 * 1024;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(limit));
+        controller.enqueue(new Uint8Array(1));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    await refused({
+      body: stream,
+      headers: { ...headers, "content-length": "2" },
+    });
+    expect(cancelled).toBeTrue();
+    // The nested document fits on the wire, but decoding both layers
+    // consumes more than the shared byte budget.
+    const inner = JSON.stringify({ note: "x".repeat(limit / 2) });
+    const nested = JSON.stringify({
+      input: JSON.stringify({ arguments: inner }),
+    });
+    expect(Buffer.byteLength(nested)).toBeLessThan(limit);
+    for (const frame of [
+      nested,
+      JSON.stringify({ input: Array<number>(65_535).fill(0) }),
+      JSON.stringify({ input: "é".repeat(limit / 2) }),
+    ]) {
+      await refused({ body: frame });
+      const event = { frame };
+      const failure: unknown = await send(event).catch(
+        (error: unknown) => error,
+      );
+      expect(
+        failure instanceof Error &&
+          failure.message.startsWith("GateGoblin could not verify"),
+      ).toBeTrue();
+      expect(event.frame === frame).toBeTrue();
+    }
+    expect(scans).toBe(0);
+    const body = JSON.stringify({ input: JSON.stringify({ arguments: "{}" }) });
+    const control = {
+      request: new Request(url, { method: "POST", headers, body }),
+    };
+    await http(control);
+    expect(await control.request.text()).toBe(body);
+    const event = { frame: body };
+    await send(event);
+    expect(event.frame).toBe(body);
+    expect(scans).toBe(2);
+  } finally {
+    await scanner.close();
+  }
+});
+
 test("HTTP replacements preserve transport options and cancellation", async () => {
   const { scanner, hooks, session } = requestHooks();
   try {
@@ -221,6 +305,7 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
         [false, false, [reasoning]],
         [true, true, []],
         [true, false, [reasoning]],
+        [true, true, [{ role: "assistant", content: [] }]],
       ] as const) {
         const input = [
           message(`left ${fixture.slice(0, 12)}`, first),
@@ -232,7 +317,9 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
           ...between,
           message("[REDACTED]; right", last),
         ];
-        for (const key of between.length ? ["input"] : ["messages", "input"])
+        for (const key of between[0] === reasoning
+          ? ["input"]
+          : ["messages", "input"])
           if (
             (await deliver({ [key]: input })) !==
             JSON.stringify({ [key]: expected })
@@ -322,6 +409,43 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
       );
       expect((await deliver(benign)) === JSON.stringify(benign)).toBeTrue();
       const blocked = {
+        escapedLog: scalar(
+          `log: ${JSON.stringify({ note: `token = "${token}"` })}`,
+        ),
+        transcript: scalar(
+          JSON.stringify({
+            messages: [
+              message(fixture.slice(0, 12), true),
+              message(fixture.slice(12), true),
+            ],
+          }),
+        ),
+        quotedRun: {
+          input: [
+            message(assignment.slice(0, 5), true),
+            message(assignment.slice(5), true),
+          ],
+        },
+        quotedBlocks: {
+          messages: [
+            {
+              role: "tool",
+              content: [assignment.slice(0, 5), assignment.slice(5)].map(
+                (text) => ({ type: "text", text }),
+              ),
+            },
+          ],
+        },
+        numeric: {
+          messages: [message(`password = "${83492576123049}"`, true)],
+          tools: [
+            {
+              type: "function",
+              name: "lookup",
+              parameters: { examples: [83492576123049] },
+            },
+          ],
+        },
         key: call(JSON.stringify({ [assignment]: "example" })),
         summary: {
           input: [

@@ -418,8 +418,11 @@ Reasoning items can separate parts of the same Responses reply.
 User messages and tool calls end the run. A single match spanning commentary
 and the final answer gets a replacement in each affected item.
 
-GateGoblin withholds requests with duplicate keys in embedded JSON, flagged
-function names or ambiguous edits. If the scanner flags `prompt_cache_key`, the
+GateGoblin withholds requests with duplicate or flagged object keys, ambiguous
+edits or flagged protocol identifiers such as model names, function names,
+roles, message IDs and tool call IDs. If later turns keep replaying a blocked
+value from history, start a new session with a clean prompt.
+If the scanner flags `prompt_cache_key`, the
 plugin drops that optional field so unrelated sessions do not share the
 same replacement key. It checks the rewritten payload again within the
 original 15 seconds.
