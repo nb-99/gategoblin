@@ -25,19 +25,11 @@ export type WorkerResponse =
   | { type: "summary"; summary: ScanTimingSummary }
   | { type: "error" };
 
-let db: Database | null = null,
-  maxAge = 0,
-  maxCount = 0;
-let pruneAge: Statement | null = null,
-  pruneCount: Statement | null = null,
-  summaryStmt: Statement<Record<string, number>, [number]> | null = null;
-let appendTx:
-  ((rows: readonly StoredScanTiming[], nowMs: number) => void) | null = null;
-
-const prune = (nowMs: number) => {
-  pruneAge?.run(Math.trunc(nowMs - maxAge));
-  pruneCount?.run(maxCount);
-};
+let db: Database | null = null;
+let maxAge = 0;
+let summaryStmt: Statement<Record<string, number>, [number]> | null = null;
+let maintain:
+  ((nowMs: number, rows?: readonly StoredScanTiming[]) => void) | null = null;
 
 function init(req: Extract<WorkerRequest, { type: "init" }>): void {
   db?.close(true);
@@ -45,11 +37,19 @@ function init(req: Extract<WorkerRequest, { type: "init" }>): void {
   db = new Database(req.path, { create: true });
   chmodSync(req.path, 0o600);
   maxAge = req.maxAgeMs;
-  maxCount = req.maxRecords;
+  db.run("PRAGMA busy_timeout=1000;");
+  // Remove the rollback journal at commit and overwrite freed cells in the
+  // database. A persistent WAL could retain earlier copies after pruning.
+  const journal = db
+    .query<{ journal_mode: string }, []>("PRAGMA journal_mode=DELETE")
+    .get();
+  const deletion = db
+    .query<{ secure_delete: number }, []>("PRAGMA secure_delete=ON")
+    .get();
+  if (journal?.journal_mode !== "delete" || deletion?.secure_delete !== 1)
+    throw new Error("SQLite retention settings unavailable");
   db.run(`
-    PRAGMA journal_mode=WAL;
     PRAGMA synchronous=NORMAL;
-    PRAGMA busy_timeout=1000;
     CREATE TABLE IF NOT EXISTS scan_timing (
       id INTEGER PRIMARY KEY, queue_ms REAL, scan_ms REAL, recovery_ms REAL,
       largest_blocker_ms REAL, attempts INTEGER, outcome TEXT, recorded_at_ms INTEGER
@@ -59,11 +59,17 @@ function init(req: Extract<WorkerRequest, { type: "init" }>): void {
   const insert = db.prepare(
     "INSERT INTO scan_timing(queue_ms,scan_ms,recovery_ms,largest_blocker_ms,attempts,outcome,recorded_at_ms) VALUES(?,?,?,?,?,?,?);",
   );
-  pruneAge = db.prepare("DELETE FROM scan_timing WHERE recorded_at_ms<?;");
-  // IDs increase in insertion order. Bound the window by ID rather than
-  // walking up to a million rows per batch with OFFSET.
-  pruneCount = db.prepare(
-    "DELETE FROM scan_timing WHERE id <= (SELECT MAX(id) FROM scan_timing) - ?;",
+  const version = db.prepare<{ data_version: number }, []>(
+    "PRAGMA data_version",
+  );
+  const count = db.prepare<{ total: number }, []>(
+    "SELECT COUNT(*) total FROM scan_timing",
+  );
+  const pruneAge = db.prepare(
+    "DELETE FROM scan_timing WHERE recorded_at_ms<?;",
+  );
+  const pruneCount = db.prepare(
+    "DELETE FROM scan_timing WHERE id IN (SELECT id FROM scan_timing ORDER BY id LIMIT ?);",
   );
   const done = "attempts>0 AND outcome IN('clean','redacted','withheld')";
   const fast = `${done} AND scan_ms<=5`;
@@ -77,12 +83,18 @@ function init(req: Extract<WorkerRequest, { type: "init" }>): void {
        COUNT(*) FILTER (WHERE ${fast} AND recovery_ms >= 25) fastRecovery
      FROM scan_timing WHERE recorded_at_ms >= ?;`,
   );
-  appendTx = db.transaction(
-    (rows: readonly StoredScanTiming[], nowMs: number) => {
+  // Expiry can leave gaps in insertion IDs. Count live rows on open or after
+  // another connection writes, then track committed changes between batches.
+  let committed: { version: number; total: number } | undefined;
+  const update = db.transaction(
+    (nowMs: number, rows: readonly StoredScanTiming[]) => {
+      const current = version.get()!.data_version;
+      let total =
+        committed?.version === current ? committed.total : count.get()!.total;
       for (const { recordedAtMs, ...rest } of rows) {
         const v = validateScanTiming(rest);
-        if (v && Number.isFinite(recordedAtMs))
-          insert.run(
+        if (v && Number.isFinite(recordedAtMs)) {
+          total += insert.run(
             v.queueMs,
             v.scanMs,
             v.recoveryMs,
@@ -90,12 +102,19 @@ function init(req: Extract<WorkerRequest, { type: "init" }>): void {
             v.attempts,
             v.outcome,
             Math.trunc(recordedAtMs),
-          );
+          ).changes;
+        }
       }
-      prune(nowMs);
+      total -= pruneAge.run(Math.trunc(nowMs - maxAge)).changes;
+      if (total > req.maxRecords)
+        total -= pruneCount.run(total - req.maxRecords).changes;
+      return { version: current, total };
     },
   );
-  prune(req.nowMs);
+  maintain = (nowMs, rows = []) => {
+    committed = update.immediate(nowMs, rows);
+  };
+  maintain(req.nowMs);
 }
 
 const worker = globalThis as unknown as Worker;
@@ -104,12 +123,13 @@ worker.onmessage = ({ data: req }: MessageEvent<WorkerRequest>) => {
     if (req.type === "close") {
       // Finalize prepared statements before acknowledging the lock release.
       db?.close(true);
-      db = pruneAge = pruneCount = summaryStmt = appendTx = null;
+      db = summaryStmt = maintain = null;
       worker.postMessage({ type: "ok" } satisfies WorkerResponse);
       return;
     }
+    if (req.type === "init") init(req);
+    else maintain!(req.nowMs, req.type === "append" ? req.records : undefined);
     if (req.type === "summary") {
-      prune(req.nowMs);
       const r = summaryStmt!.get(Math.trunc(req.nowMs - maxAge)) ?? {};
       const total = r.total ?? 0,
         completed = r.completed ?? 0,
@@ -133,10 +153,6 @@ worker.onmessage = ({ data: req }: MessageEvent<WorkerRequest>) => {
       } satisfies WorkerResponse);
       return;
     }
-    if (req.type === "init") init(req);
-    else if (req.type === "append") appendTx!(req.records, req.nowMs);
-    else prune(req.nowMs);
-
     const oldest = db!
       .query<{ recorded_at_ms: number }, []>(
         "SELECT recorded_at_ms FROM scan_timing ORDER BY recorded_at_ms LIMIT 1",

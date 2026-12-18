@@ -261,12 +261,12 @@ export function createSqliteHistoryStore(options?: {
         if (state === "ready") pump();
       }
     },
-    async summary(nowMs = now()) {
+    async summary() {
       if (closing) return empty();
       await flush();
       if (state !== "ready") return empty();
       return new Promise<ScanTimingSummary>((res) =>
-        send({ type: "summary", nowMs: Math.trunc(nowMs) }, (m) =>
+        send({ type: "summary", nowMs: now() }, (m) =>
           res(m.type === "summary" ? m.summary : empty()),
         ),
       );

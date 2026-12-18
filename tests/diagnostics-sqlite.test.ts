@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -157,6 +158,105 @@ test("rejects checkout, relative, traversal, URI and symlink paths", async () =>
   });
 });
 
+test("a summary cannot advance the store clock", async () => {
+  await withTempDir(async (trustedRoot) => {
+    const now = () => 3000;
+    const history = createSqliteHistoryStore({
+      enabled: true,
+      trustedRoot,
+      checkoutRoot: process.cwd(),
+      path: join(trustedRoot, "clock.sqlite"),
+      now,
+      maxAgeMs: 1500,
+    });
+    try {
+      createDiagnostics({ history, now }).record(makeTiming());
+      // @ts-expect-error JavaScript callers can still supply the former cutoff.
+      await history.summary(6000);
+      expect((await history.summary()).total).toBe(1);
+    } finally {
+      await history.close();
+    }
+  });
+});
+
+test("clock rollback leaves gaps without evicting live rows below the cap", async () => {
+  await withTempDir(async (trustedRoot) => {
+    let clock = 3000;
+    const now = () => clock;
+    const path = join(trustedRoot, "rollback.sqlite");
+    const history = createSqliteHistoryStore({
+      enabled: true,
+      trustedRoot,
+      checkoutRoot: process.cwd(),
+      path,
+      now,
+      maxAgeMs: 1500,
+      maxRecords: 3,
+    });
+    const sink = createDiagnostics({ history, now });
+    try {
+      for (const [index, time] of [3000, 1000, 3000, 3001].entries()) {
+        clock = time;
+        sink.record(makeTiming({ scanMs: index + 1 }));
+        await history.flush();
+      }
+      using reader = new Database(path, { readonly: true });
+      const rows = reader.query("SELECT scan_ms FROM scan_timing ORDER BY id");
+      expect(rows.values()).toEqual([[1], [3], [4]]);
+      clock = 2900;
+      sink.record(makeTiming({ scanMs: 5 }));
+      await history.flush();
+      expect(rows.values()).toEqual([[3], [4], [5]]);
+      expect(history.lastNotice()).toBeNull();
+    } finally {
+      await history.close();
+    }
+  });
+});
+
+test("pruning clears evicted and expired outcomes from active SQLite files", async () => {
+  await withTempDir(async (trustedRoot) => {
+    let clock = 3000;
+    const now = () => clock;
+    const path = join(trustedRoot, "files.sqlite");
+    // Reopen a database created with the previous persistent journal mode.
+    {
+      using prior = new Database(path);
+      prior.run("PRAGMA journal_mode=WAL; CREATE TABLE prior(id INTEGER);");
+    }
+    const history = createSqliteHistoryStore({
+      enabled: true,
+      trustedRoot,
+      checkoutRoot: process.cwd(),
+      path,
+      now,
+      maxAgeMs: 1500,
+      maxRecords: 1,
+    });
+    const sink = createDiagnostics({ history, now });
+    const contains = (value: string) =>
+      [path, `${path}-wal`, `${path}-journal`, `${path}-shm`].some(
+        (file) => existsSync(file) && readFileSync(file).includes(value),
+      );
+    try {
+      sink.record(makeTiming({ outcome: "redacted" }));
+      await history.flush();
+      expect(contains("redacted")).toBeTrue();
+      sink.record(makeTiming({ outcome: "withheld" }));
+      await history.flush();
+      expect(contains("redacted")).toBeFalse();
+      expect(contains("withheld")).toBeTrue();
+      clock += 1501;
+      expect((await history.summary()).total).toBe(0);
+      expect(contains("withheld")).toBeFalse();
+      expect(history.lastNotice()).toBeNull();
+    } finally {
+      await history.close();
+    }
+  });
+});
+
 test("persists allowlisted records across reopen, summarizes in SQLite and enforces count and age limits", async () => {
   await withTempDir(async (dir) => {
     const dbPath = join(dir, "history.sqlite");
@@ -220,7 +320,7 @@ test("persists allowlisted records across reopen, summarizes in SQLite and enfor
       now: () => clock,
     });
 
-    expect(await secondHistory.summary(clock)).toEqual({
+    expect(await secondHistory.summary()).toEqual({
       total: 3,
       completed: 2,
       incomplete: 1,
@@ -234,7 +334,7 @@ test("persists allowlisted records across reopen, summarizes in SQLite and enfor
 
     // Advance clock so only the 10_800 neverRan record remains unexpired.
     clock = 11_700;
-    expect(await secondHistory.summary(clock)).toEqual({
+    expect(await secondHistory.summary()).toEqual({
       total: 1,
       completed: 0,
       incomplete: 1,
