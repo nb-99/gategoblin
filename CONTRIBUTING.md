@@ -167,7 +167,8 @@ with `Redactor.String`. An empty range list means unchanged only after the
 client validates the complete reply.
 
 The FIFO admits up to 32 requests and 32 MiB of UTF-8 input, including the
-active scan. Each frame allows 8 MiB of input and 65,536 findings. A scan or
+active scan. Each frame allows 8 MiB of input. Betterleaks may examine up to
+65,536 matches, including repeats, before merging them into findings. A scan or
 readiness attempt has 5 seconds. The default caller deadline is 15 seconds
 including queueing, recovery and one possible retry. A failed decision has
 no deliverable text.

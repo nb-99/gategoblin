@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { render, type ByteSpan, type FixtureTrust } from "./findings.ts";
+import type { ByteSpan, Findings } from "./findings.ts";
 
 export const MAX_INPUT_BYTES = 8 * 1024 * 1024;
 const MAX_SPANS = 65_536;
@@ -9,7 +9,7 @@ const SPAN_BYTES = 8;
 const greeting = Buffer.from("gategoblin/1 betterleaks/2.0.3 re2 lazy\n");
 
 export interface HelperTransport {
-  scan(input: string, trust?: FixtureTrust): Promise<string>;
+  scan(input: string): Promise<Findings>;
   close(): Promise<void>;
   exited: Promise<void>;
 }
@@ -230,7 +230,7 @@ export function startHelper(binary: string): HelperTransport {
   });
 
   return {
-    async scan(input, trust) {
+    async scan(input) {
       if (closed) throw new Error("Helper closed");
       if (busy) throw new Error("Helper busy");
       const nextId = (sequence + 1) >>> 0 || 1;
@@ -255,7 +255,7 @@ export function startHelper(binary: string): HelperTransport {
           writeFrame(child.stdin, frame),
           response,
         ]);
-        return render(input, payload, spans, trust);
+        return { bytes: payload, spans };
       } catch (error) {
         const failure =
           error instanceof Error ? error : new Error("Helper failed");

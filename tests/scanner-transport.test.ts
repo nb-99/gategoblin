@@ -98,7 +98,7 @@ test("the helper runs outside the checkout with no arguments, environment or std
   `,
   );
   try {
-    expect(await helper.scan("")).toBe("");
+    expect((await helper.scan("")).spans).toEqual([]);
   } finally {
     await helper.close();
   }
@@ -119,8 +119,14 @@ test("split UTF-8 range frames and concurrent rejection preserve the active requ
   try {
     const first = helper.scan("café 😀 ok");
     await rejected(helper.scan(marker), /^Helper busy$/);
-    expect(await first).toBe("[REDACTED][REDACTED] ok");
-    expect(await helper.scan("second")).toBe("second");
+    expect(await first).toEqual({
+      bytes: Buffer.from("café 😀 ok"),
+      spans: [
+        [0, 5],
+        [5, 10],
+      ],
+    });
+    expect((await helper.scan("second")).spans).toEqual([]);
   } finally {
     await helper.close();
   }
@@ -135,8 +141,8 @@ test("oversized or malformed input leaves the healthy helper available", async (
       await rejected(helper.scan(large), /^Input exceeds maximum size$/);
     for (const bad of [`${marker}\ud800`, `\udc00${marker}`, `\ud800a`])
       await rejected(helper.scan(bad), /^Invalid UTF-16 input$/);
-    expect((await helper.scan(exact)) === exact).toBeTrue();
-    expect(await helper.scan("still healthy")).toBe("still healthy");
+    expect((await helper.scan(exact)).spans).toEqual([]);
+    expect((await helper.scan("still healthy")).spans).toEqual([]);
   } finally {
     await helper.close();
   }
@@ -196,7 +202,7 @@ test("unsolicited idle output retires the helper", async () => {
   `,
   );
   try {
-    expect(await helper.scan("ok")).toBe("ok");
+    expect((await helper.scan("ok")).spans).toEqual([]);
     await helper.exited;
     await rejected(helper.scan("next"), /^Helper closed$/);
   } finally {

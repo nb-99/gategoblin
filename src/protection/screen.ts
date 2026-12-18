@@ -6,7 +6,11 @@ export type ScreeningDecision =
   | { kind: "withheld" }
   | { kind: "failed" };
 
-function decide(use: Use, input: string, output: string): ScreeningDecision {
+export function decide(
+  use: Use,
+  input: string,
+  output: string,
+): ScreeningDecision {
   if (output === input) return { kind: "clean", text: input };
   // Even a change outside a credential field can redirect a tool action.
   if (use === "action") return { kind: "withheld" };

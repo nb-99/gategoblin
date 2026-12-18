@@ -1,5 +1,6 @@
 import { heapStats } from "bun:jsc";
 import { cpus } from "node:os";
+import { render } from "../../src/adapters/scanner/findings.ts";
 import { createScanner } from "../../src/adapters/scanner/service.ts";
 import { startHelper } from "../../src/adapters/scanner/transport.ts";
 import { median, repetitions, requests, warmups } from "./benchmark.ts";
@@ -19,7 +20,7 @@ function client(full: boolean) {
     ]);
   const helper = startHelper(binary);
   return {
-    redact: (input: string) => helper.scan(input),
+    redact: async (input: string) => render(input, await helper.scan(input)),
     close: () => helper.close(),
   };
 }

@@ -61,7 +61,7 @@ func compare(t *testing.T, r *redact.Redactor, input string, count int) {
 }
 
 func TestProductionRedaction(t *testing.T) {
-	r, err := newRedactor()
+	r, err := newRedactor(maxSpans)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,8 +93,23 @@ func TestMergedAndRepeatedRanges(t *testing.T) {
 	compare(t, r, "token=SAMPLE_1234 plain copy: SAMPLE_1234", 2)
 }
 
+func TestCollectionLimit(t *testing.T) {
+	// Stay below the wire limit so only upstream collection can reject this.
+	r, err := newRedactor(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := "gho_" + digest("repeated")[:36] + "\n"
+	compare(t, r, line, 1)
+	var out bytes.Buffer
+	err = serve(r, bytes.NewReader(request(1, strings.Repeat(line, 9))), &out)
+	if !errors.Is(err, scan.ErrSpanMatchLimit) || out.Len() != 0 {
+		t.Fatalf("expected collection failure without a reply, got %v and %d bytes", err, out.Len())
+	}
+}
+
 func TestFrames(t *testing.T) {
-	r, err := newRedactor()
+	r, err := newRedactor(maxSpans)
 	if err != nil {
 		t.Fatal(err)
 	}

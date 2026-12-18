@@ -5,6 +5,7 @@ import { join } from "node:path";
 import * as fc from "fast-check";
 import { createSqliteHistoryStore } from "../src/adapters/diagnostics/sqlite-history.ts";
 import { createScanner } from "../src/adapters/scanner/service.ts";
+import { startHelper } from "../src/adapters/scanner/transport.ts";
 import {
   createDebugSession,
   createDiagnostics,
@@ -137,6 +138,36 @@ test("only exact verified findings survive, including beside adjacent and repeat
     const pending = scanner.screen("content", [fixture]);
     verified.delete("A");
     expect((await pending).kind).toBe("redacted");
+  } finally {
+    await scanner.close();
+  }
+});
+
+test("revocation after the helper replies still protects pending deliveries", async () => {
+  const verified = new Map<string, Set<string>>();
+  const scanner = createScanner({
+    binary,
+    trust: { repository: "A", verified },
+    diagnostics: createDiagnostics(),
+    launch(path) {
+      const helper = startHelper(path);
+      return {
+        ...helper,
+        async scan(...args) {
+          const reply = await helper.scan(...args);
+          if (args[0] === fixture) verified.delete("A");
+          return reply;
+        },
+      };
+    },
+  });
+  try {
+    for (const use of ["content", "action"] as const) {
+      verified.set("A", new Set([fixture]));
+      const result = await scanner.screen(use, [fixture]);
+      expect(verified.has("A")).toBeFalse();
+      expect(result.kind).toBe(use === "content" ? "redacted" : "withheld");
+    }
   } finally {
     await scanner.close();
   }
