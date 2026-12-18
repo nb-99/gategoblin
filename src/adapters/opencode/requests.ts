@@ -103,8 +103,9 @@ function assistantRuns(messages: unknown) {
     }
     if ("type" in message && message.type === "reasoning") continue;
     const blocks = assistantText(message);
-    if (!blocks.length) run = undefined;
-    else if (!run) run = blocks;
+    if (!blocks.length) {
+      if (!("role" in message) || message.role !== "assistant") run = undefined;
+    } else if (!run) run = blocks;
     else {
       if (runs.at(-1) !== run) runs.push(run);
       run.push(...blocks);
@@ -147,7 +148,7 @@ function redactRun(blocks: ReplyPart[], edits: ReadonlyMap<string, string>) {
     end = source.length - after.length;
   for (const block of blocks) {
     const { text } = block;
-    if (start < text.length && end > 0)
+    if (text.length && start < text.length && end > 0)
       block.replace(
         text.slice(0, Math.max(0, start)) + "[REDACTED]" + text.slice(end),
       );
@@ -180,12 +181,26 @@ function requestViews(wire: string) {
   )
     throw new Error(refusal);
   const encoded = new Map<string, unknown>();
-  const fragments = new Set<string>();
+  const readOnly = new Set<string>();
+  const numbers = new Set<number>();
   const groups: string[][] = [];
+  const runs: ReplyPart[][] = [];
+  const joined: string[] = [];
   let remaining = MAX_INPUT_BYTES;
   let values = MAX_JSON_VALUES;
-  function inspect(key: string, item: unknown): unknown {
+  function inspect(this: unknown, key: string, item: unknown): unknown {
     if (--values < 0) throw new Error(refusal);
+    if (typeof item === "number") numbers.add(item);
+    if (key === "input" || key === "messages") {
+      for (const run of assistantRuns(item)) {
+        const texts = run.map((part) => part.text);
+        joined.push(texts.join(""));
+        // Only the outer request has live message parts to edit. Nested
+        // transcripts must agree with their independently edited fields.
+        if (this === value) runs.push(run);
+        else groups.push(texts);
+      }
+    }
     if (
       (key === "content" || key === "output" || key === "summary") &&
       Array.isArray(item) &&
@@ -194,16 +209,19 @@ function requestViews(wire: string) {
       const texts = (item as unknown[])
         .filter(textBlock)
         .map((block) => block.text);
-      if (texts.length > 1) groups.push(texts);
+      if (texts.length > 1) {
+        groups.push(texts);
+        joined.push(texts.join(""));
+      }
     }
     decode(key);
-    if (typeof item === "string") decode(item, key === "arguments");
+    if (typeof item === "string") decode(item);
     return item;
   }
-  function decode(item: string, argument = false) {
+  function decode(item: string) {
     if (encoded.has(item)) return;
     if (!/^\s*[\[{"]/.test(item)) {
-      if (argument || item.includes("Input excerpt (")) inspectFragment(item);
+      inspectFragment(item);
       return;
     }
     remaining -= Buffer.byteLength(item);
@@ -222,8 +240,8 @@ function requestViews(wire: string) {
       throw new Error(refusal);
     encoded.set(item, inner);
   }
-  // Incomplete arguments and parser excerpts can end in the middle of a
-  // string. Decode complete escapes for detection only. Never repair the call.
+  // Logs and parser excerpts can contain escaped text without being JSON
+  // documents. Decode complete escapes for detection only.
   function inspectFragment(text: string) {
     while (text.includes("\\")) {
       remaining -= Buffer.byteLength(text);
@@ -232,8 +250,8 @@ function requestViews(wire: string) {
         /\\(?:["\\/bfnrt]|u[\da-fA-F]{4})/g,
         (escape) => JSON.parse(`"${escape}"`) as string,
       );
-      if (decoded === text || fragments.has(decoded)) return;
-      fragments.add(decoded);
+      if (decoded === text || readOnly.has(decoded)) return;
+      readOnly.add(decoded);
       text = decoded;
     }
   }
@@ -247,19 +265,19 @@ function requestViews(wire: string) {
     JSON.stringify(value, inspect) !== wire
   )
     throw new Error(refusal);
-  const joined = groups.map((texts) => texts.join(""));
-  const runs = [
-    ...assistantRuns("input" in value && value.input),
-    ...assistantRuns("messages" in value && value.messages),
-  ];
-  for (const run of runs) joined.push(run.map((b) => b.text).join(""));
+  // Decoding a joined document may append more joins. They draw from the
+  // same byte and value budgets as the original fields.
+  for (const text of joined) decode(text);
+  // Keep contextual repeats in numeric literals visible even after their
+  // assignment is removed. Never replace a JSON number with a string.
+  if (numbers.size) readOnly.add([...numbers].join("\n"));
   return {
     value,
     encoded,
     groups,
     runs,
-    fragments,
-    views: [value, ...encoded.values(), ...joined, ...fragments],
+    readOnly,
+    views: [value, ...encoded.values(), ...joined, ...readOnly],
   };
 }
 
@@ -269,7 +287,7 @@ async function scan(
   deadline: number,
   signal?: AbortSignal,
 ) {
-  const { value, encoded, groups, runs, views, fragments } = requestViews(wire);
+  const { value, encoded, groups, runs, views, readOnly } = requestViews(wire);
   const snapshot = jsonSnapshot(
     views,
     MAX_INPUT_BYTES,
@@ -283,7 +301,7 @@ async function scan(
     timeoutMs: deadline - performance.now(),
   });
   if (result.kind === "failed") throw new Error(refusal);
-  return { value, encoded, groups, runs, fields, result, fragments };
+  return { value, encoded, groups, runs, fields, result, readOnly };
 }
 
 async function screenRequest(
@@ -292,8 +310,12 @@ async function screenRequest(
   deadline = performance.now() + DEFAULT_TIMEOUT_MS,
   signal?: AbortSignal,
 ) {
-  const { value, encoded, groups, runs, fields, result, fragments } =
-    await scan(scanner, wire, deadline, signal);
+  const { value, encoded, groups, runs, fields, result, readOnly } = await scan(
+    scanner,
+    wire,
+    deadline,
+    signal,
+  );
   if (result.kind === "clean") return wire;
 
   // Only edit string values. An affected key or a context-only finding that
@@ -303,7 +325,7 @@ async function screenRequest(
     if (fields[i] !== result.fields[i])
       edits.set(fields[i]!, result.fields[i]!);
   if (!edits.size) throw new Error(refusal);
-  for (const fragment of fragments)
+  for (const fragment of readOnly)
     if (edits.has(fragment)) throw new Error(refusal);
   function replace(key: string, item: unknown, protocol = true): unknown {
     if (edits.has(key)) throw new Error(refusal);
