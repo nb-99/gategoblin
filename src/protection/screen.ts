@@ -6,14 +6,21 @@ export type ScreeningDecision =
   | { kind: "withheld" }
   | { kind: "failed" };
 
+// Even a change outside a credential field can redirect a tool action.
+export function decideAction(
+  input: string,
+  changed: boolean,
+): ScreeningDecision {
+  return changed ? { kind: "withheld" } : { kind: "clean", text: input };
+}
+
 export function decide(
   use: Use,
   input: string,
   output: string,
 ): ScreeningDecision {
+  if (use === "action") return decideAction(input, output !== input);
   if (output === input) return { kind: "clean", text: input };
-  // Even a change outside a credential field can redirect a tool action.
-  if (use === "action") return { kind: "withheld" };
   return { kind: "redacted", text: output };
 }
 

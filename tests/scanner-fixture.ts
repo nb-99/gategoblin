@@ -1,5 +1,21 @@
 import { writeFileSync } from "node:fs";
 
+// Pass the marked and clean readiness probes before injecting a scan fault.
+export const passReadiness = `
+  if (id === 1) {
+    const marked = Buffer.concat([clean, Buffer.alloc(8)]);
+    marked.writeUInt32BE(1, 8);
+    marked.writeUInt32BE(8, 12);
+    marked.writeUInt32BE(length - 1, 16);
+    await Bun.write(Bun.stdout, marked);
+    continue;
+  }
+  if (id === 2) {
+    await Bun.write(Bun.stdout, clean);
+    continue;
+  }
+`;
+
 // The client sends only one request at a time. Consume each body before
 // sending a scripted response, even for a frame larger than the pipe.
 export function writeHelper(

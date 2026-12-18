@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import * as fc from "fast-check";
+import { failureReport } from "./property-failure.ts";
 
 type ScreeningCase = {
   id: string;
@@ -29,20 +29,6 @@ const multiline = [
   "-----END " + "PRIVATE KEY-----",
 ].join("\n");
 export const syntheticMarkers = [github, gitlab, multiline] as const;
-
-async function failureReport(value: string): Promise<string> {
-  try {
-    await fc.assert(
-      fc.property(fc.tuple(fc.nat(1000), fc.constant(value)), ([n]) => n < 10),
-      { seed: 42 },
-    );
-  } catch (error) {
-    // Capture the real v5 report without letting a counterexample reach the test runner.
-    if (error instanceof Error && /^Shrunk [1-9]\d* time/m.test(error.message))
-      return error.message;
-  }
-  throw new Error("Expected a minimized counterexample");
-}
 
 // Normalize scanner replacements to [REDACTED] before comparing outputs.
 export const screeningCases: readonly ScreeningCase[] = [

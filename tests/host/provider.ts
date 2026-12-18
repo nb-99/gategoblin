@@ -1,16 +1,24 @@
 import { record } from "./server.ts";
 
 export function reply(read: boolean) {
-  const delta = read
+  return completion(
+    read
+      ? { name: "read", id: "read_sample", input: { path: "sample.txt" } }
+      : undefined,
+  );
+}
+
+export function completion(call?: { name: string; id: string; input: object }) {
+  const delta = call
     ? {
         tool_calls: [
           {
             index: 0,
-            id: "read_sample",
+            id: call.id,
             type: "function",
             function: {
-              name: "read",
-              arguments: JSON.stringify({ path: "sample.txt" }),
+              name: call.name,
+              arguments: JSON.stringify(call.input),
             },
           },
         ],
@@ -20,7 +28,7 @@ export function reply(read: boolean) {
     `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 1, model: "chat", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
   return new Response(
     chunk({ role: "assistant", ...delta }, null) +
-      chunk({}, read ? "tool_calls" : "stop") +
+      chunk({}, call ? "tool_calls" : "stop") +
       "data: [DONE]\n\n",
     { headers: { "content-type": "text/event-stream" } },
   );

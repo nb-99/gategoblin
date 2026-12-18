@@ -8,6 +8,7 @@ import {
 } from "../scanner/service.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
 import { inlineText } from "./attachment.ts";
+import { registerToolScreening } from "./tools.ts";
 
 // Resolve the matched helper from the installation, never from project options.
 const binary = fileURLToPath(
@@ -19,6 +20,7 @@ export default {
   async setup(ctx) {
     const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
     try {
+      await registerToolScreening(ctx.tool, scanner);
       await ctx.session.hook("prompt", async ({ prompt, metadata }) => {
         // OpenCode stores the edited draft and resolves references after this hook.
         const files = prompt.files ?? [];

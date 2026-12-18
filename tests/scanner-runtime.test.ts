@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import * as fc from "fast-check";
 import { createSqliteHistoryStore } from "../src/adapters/diagnostics/sqlite-history.ts";
+import { jsonSnapshot } from "../src/adapters/opencode/tool-json.ts";
+import { screenBlocks } from "../src/adapters/opencode/tools.ts";
 import { createScanner } from "../src/adapters/scanner/service.ts";
 import { startHelper } from "../src/adapters/scanner/transport.ts";
 import {
@@ -89,18 +91,24 @@ test("the production helper preserves the delivery corpus and additional pattern
   });
   try {
     for (const sample of screeningCases) {
-      const result = await scanner.screen(
-        sample.surface === "tool-arguments" ? "action" : "content",
-        sample.chunks,
-      );
+      const result =
+        sample.surface === "tool-arguments"
+          ? await scanner.screenArguments(sample.chunks)
+          : sample.surface === "tool-result" || sample.surface === "tool-error"
+            ? await screenBlocks(scanner, sample.chunks)
+            : await scanner.screen("content", sample.chunks);
+      if (sample.expected === "withhold")
+        expect(events.at(-1)?.outcome).toBe("withheld");
       expect(
         matchesExpected(
           sample,
-          "text" in result
-            ? { kind: "delivered", text: result.text }
-            : result.kind === "withheld"
-              ? result
-              : { kind: "error" },
+          "fields" in result
+            ? { kind: "delivered", text: result.fields.join("") }
+            : "text" in result
+              ? { kind: "delivered", text: result.text }
+              : result.kind === "withheld"
+                ? result
+                : { kind: "error" },
         ),
         sample.id,
       ).toBe(true);
@@ -117,6 +125,94 @@ test("the production helper preserves the delivery corpus and additional pattern
     expect(
       syntheticMarkers.some((m) => JSON.stringify(events).includes(m)),
     ).toBeFalse();
+  } finally {
+    await scanner.close();
+  }
+});
+
+test("tool snapshots preserve nested JSON and distinguish literal escapes from line breaks", async () => {
+  await fc.assert(
+    fc.property(fc.string(), fc.string(), (key, text) => {
+      const value = `${text}\\n\r\n${text}`;
+      const input = { [key]: [null, -0, true, { ["__proto__"]: value }] };
+      const snapshot = jsonSnapshot(input);
+      return (
+        !!snapshot &&
+        isDeepStrictEqual(snapshot.value, input) &&
+        snapshot.fields.includes(value) &&
+        (!key || snapshot.fields.includes(key)) &&
+        snapshot.fields[0]!.includes("\\\\n\n")
+      );
+    }),
+  );
+});
+
+test("tool snapshots bound repeated values, distinct fields and serialized bytes", () => {
+  expect(jsonSnapshot(Array(65_536).fill(0))).toBeUndefined();
+  expect(jsonSnapshot({ when: new Date() })).toBeUndefined();
+  const ids = Array.from({ length: 96 }, (_, i) => `id-${i}`);
+  expect(jsonSnapshot([...ids, "", ids[0]])).toBeDefined();
+  expect(jsonSnapshot([...ids, "extra"])).toBeUndefined();
+  // The quoted value consumes four bytes; LF and decoded text consume three.
+  expect(jsonSnapshot("é", 7)).toBeDefined();
+  expect(jsonSnapshot("é", 6)).toBeUndefined();
+});
+
+test("large multiline tool arguments survive one scan attempt without losing context", async () => {
+  const diagnostics = createDiagnostics();
+  const scanner = createScanner({ binary, diagnostics });
+  const line =
+    "  env:\n    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n    AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}\n    OPENAI_API_KEY: placeholder\n    NODE_ENV: production\n    LOG_LEVEL: info\n";
+  const content = line.repeat(Math.floor((2 * 1024 * 1024) / line.length));
+  try {
+    const input = { path: "ci.yml", content };
+    const clean = jsonSnapshot(input)!;
+    input.content = "changed";
+    expect((await scanner.screenArguments(clean.fields)).kind).toBe("clean");
+    expect(clean.value.content === content).toBeTrue();
+    expect(diagnostics.snapshot().at(-1)?.attempts).toBe(1);
+    const marked = jsonSnapshot({
+      path: "ci.yml",
+      content: `${content}token = ${fixture}\n`,
+    })!;
+    expect((await scanner.screenArguments(marked.fields)).kind).toBe(
+      "withheld",
+    );
+  } finally {
+    await scanner.close();
+  }
+}, 30000);
+
+test("tool blocks protect every marker split and both ways clients join text", async () => {
+  const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
+  try {
+    for (const marker of [fixture, other]) {
+      for (let i = 1; i < marker.length; i++) {
+        const result = await screenBlocks(scanner, [
+          `café: ${marker.slice(0, i)}`,
+          "",
+          `${marker.slice(i)}; done`,
+        ]);
+        expect(
+          result.kind === "redacted" &&
+            result.fields.length === 1 &&
+            result.fields[0] === "café: [REDACTED]; done",
+        ).toBeTrue();
+      }
+    }
+    expect((await screenBlocks(scanner, multiline.split("\n"))).kind).toBe(
+      "failed",
+    );
+    const adjacent = await screenBlocks(scanner, [fixture, "tail"]);
+    expect(
+      adjacent.kind === "redacted" &&
+        adjacent.fields.join("") === "[REDACTED]tail",
+    ).toBeTrue();
+    const inconsistent = await screenBlocks(scanner, [
+      `${fixture} ${other.slice(0, 2)}`,
+      other.slice(2),
+    ]);
+    expect(inconsistent.kind).toBe("failed");
   } finally {
     await scanner.close();
   }
