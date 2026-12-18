@@ -178,6 +178,13 @@ test("large multiline tool arguments survive one scan attempt without losing con
     expect((await scanner.screenArguments(marked.fields)).kind).toBe(
       "withheld",
     );
+    const rows = Array.from({ length: 10000 }, () => ({
+      GITHUB_TOKEN: "ghp_example_placeholder",
+      AWS_SECRET_ACCESS_KEY: "placeholder",
+    }));
+    const batch = jsonSnapshot({ rows })!;
+    expect((await scanner.screenArguments(batch.fields)).kind).toBe("clean");
+    expect(diagnostics.snapshot().at(-1)?.attempts).toBe(1);
   } finally {
     await scanner.close();
   }

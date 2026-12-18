@@ -24,13 +24,17 @@ export function jsonSnapshot<T>(input: T, budget = MAX_INPUT_BYTES) {
       throw new Error("Oversized JSON");
   }
 
-  function copy(value: unknown): unknown {
+  function copy(value: unknown, depth: number): unknown {
     if (--values < 0) throw new Error("Too many JSON values");
+    // Each nested value starts on an indented line. Bound that expansion
+    // before asking JSON.stringify to allocate the formatted view.
+    remaining -= depth;
+    if (remaining < 0) throw new Error("Oversized JSON");
     if (typeof value === "string") field(value);
     else if (Array.isArray(value)) {
       if (value.length > values) throw new Error("Oversized array");
       const items: unknown[] = [];
-      for (const item of value) items.push(copy(item));
+      for (const item of value) items.push(copy(item, depth + 1));
       return items;
     } else if (value !== null && typeof value === "object") {
       if (Object.getPrototypeOf(value) !== Object.prototype)
@@ -38,7 +42,10 @@ export function jsonSnapshot<T>(input: T, budget = MAX_INPUT_BYTES) {
       const entries: [string, unknown][] = [];
       for (const key of Object.keys(value)) {
         field(key);
-        entries.push([key, copy((value as Record<string, unknown>)[key])]);
+        entries.push([
+          key,
+          copy((value as Record<string, unknown>)[key], depth + 1),
+        ]);
       }
       return Object.fromEntries(entries);
     } else if (
@@ -51,8 +58,9 @@ export function jsonSnapshot<T>(input: T, budget = MAX_INPUT_BYTES) {
   }
 
   try {
-    const value = copy(input) as T;
-    const json = JSON.stringify(value);
+    const value = copy(input, 0) as T;
+    // Dense arrays of configuration records also need real line breaks.
+    const json = JSON.stringify(value, null, 1);
     let bytes = Buffer.byteLength(json);
     for (const text of fields) bytes += Buffer.byteLength(text) + 1;
     if (bytes > budget) return undefined;
