@@ -169,6 +169,7 @@ test("invalid later fields and oversized batches never start a scan", async () =
     [0, 0],
     [0, 0],
   ]);
+  expect(r.events.at(-1)?.outcome).toBe("field-limit");
 });
 
 test("a batch holds one FIFO turn and retries every field together", async () => {

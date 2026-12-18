@@ -15,7 +15,11 @@ function dataValue(container: object, key: string | number): unknown {
 
 // Bound the copy before serialization. Check the decoded keys and strings as
 // well as their context. Terminal metadata uses the checked copy directly.
-export function jsonSnapshot<T>(input: T, budget = MAX_INPUT_BYTES) {
+export function jsonSnapshot<T>(
+  input: T,
+  budget = MAX_INPUT_BYTES,
+  onFieldLimit?: () => void,
+) {
   const fields = new Set<string>();
   let remaining = budget;
   let values = MAX_JSON_VALUES;
@@ -29,8 +33,11 @@ export function jsonSnapshot<T>(input: T, budget = MAX_INPUT_BYTES) {
       fields.add(text);
       remaining -= bytes + 1;
     }
-    if (remaining < 0 || fields.size >= MAX_FIELDS)
-      throw new Error("Oversized JSON");
+    if (fields.size >= MAX_FIELDS) {
+      onFieldLimit?.();
+      throw new Error("Too many JSON fields");
+    }
+    if (remaining < 0) throw new Error("Oversized JSON");
   }
 
   function copy(value: unknown, depth: number): unknown {

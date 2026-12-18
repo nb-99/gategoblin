@@ -11,6 +11,7 @@ const outcomes = [
   "cancelled",
   "expired",
   "overloaded",
+  "field-limit",
   "unavailable",
   "closed",
 ] as const;
@@ -41,6 +42,7 @@ export type ScanTimingSummary = {
   incomplete: number;
   neverRan: number;
   fieldCountSamples: number;
+  fieldLimitRejections: number;
   totalFieldsScanned: number;
   maxFieldsScanned: number;
   fastCompleted: number;
@@ -95,6 +97,7 @@ export function validateScanTiming(input: unknown): ScanTiming | null {
     !Number.isInteger(fieldsScanned) ||
     fieldsScanned > MAX_FIELDS ||
     (attempts === 0 && fieldsScanned !== 0) ||
+    (outcome === "field-limit" && attempts !== 0) ||
     (attempts !== 0 && attempts !== 1 && attempts !== 2) ||
     typeof outcome !== "string" ||
     !OUTCOMES.has(outcome)
@@ -117,6 +120,7 @@ export function summarizeScanTimings(
   let completed = 0,
     incomplete = 0,
     neverRan = 0,
+    fieldLimitRejections = 0,
     totalFieldsScanned = 0,
     maxFieldsScanned = 0,
     fastCompleted = 0,
@@ -127,6 +131,7 @@ export function summarizeScanTimings(
     totalFieldsScanned += r.fieldsScanned;
     maxFieldsScanned = Math.max(maxFieldsScanned, r.fieldsScanned);
     if (r.attempts === 0) {
+      if (r.outcome === "field-limit") fieldLimitRejections++;
       neverRan += 1;
       incomplete += 1;
     } else if (
@@ -151,6 +156,7 @@ export function summarizeScanTimings(
     incomplete,
     neverRan,
     fieldCountSamples: records.length,
+    fieldLimitRejections,
     totalFieldsScanned,
     maxFieldsScanned,
     fastCompleted,

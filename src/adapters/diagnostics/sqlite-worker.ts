@@ -94,6 +94,7 @@ function init(req: Extract<WorkerRequest, { type: "init" }>): void {
   summaryStmt = db.prepare<Record<string, number>, [number]>(
     `SELECT COUNT(*) total,
        COUNT(fields_scanned) fieldCountSamples,
+       COUNT(*) FILTER (WHERE outcome = 'field-limit') fieldLimitRejections,
        SUM(fields_scanned) totalFieldsScanned,
        MAX(fields_scanned) maxFieldsScanned,
        COUNT(*) FILTER (WHERE ${done}) completed,
@@ -165,6 +166,7 @@ worker.onmessage = ({ data: req }: MessageEvent<WorkerRequest>) => {
           incomplete: total - completed,
           neverRan: r.neverRan ?? 0,
           fieldCountSamples: r.fieldCountSamples ?? 0,
+          fieldLimitRejections: r.fieldLimitRejections ?? 0,
           totalFieldsScanned: r.totalFieldsScanned ?? 0,
           maxFieldsScanned: r.maxFieldsScanned ?? 0,
           fastCompleted,

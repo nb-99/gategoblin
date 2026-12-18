@@ -334,7 +334,9 @@ test("persists allowlisted records across reopen, summarizes in SQLite and enfor
     clock = 10_600;
     first.record(makeTiming({ scanMs: 3, outcome: "withheld" }));
     clock = 10_800;
-    first.record(makeTiming({ scanMs: 4, attempts: 0, outcome: "cancelled" }));
+    first.record(
+      makeTiming({ scanMs: 0, attempts: 0, outcome: "field-limit" }),
+    );
     await firstHistory.flush();
     await firstHistory.close();
 
@@ -351,7 +353,7 @@ test("persists allowlisted records across reopen, summarizes in SQLite and enfor
       rawDb.close();
     }
 
-    // Reopen: count limit retained 3 newest (redacted blocked, withheld, cancelled neverRan).
+    // Reopen: count limit retained the redacted, withheld and field-limit rows.
     clock = 10_900;
     const secondHistory = createSqliteHistoryStore({
       enabled: true,
@@ -369,6 +371,7 @@ test("persists allowlisted records across reopen, summarizes in SQLite and enfor
       incomplete: 1,
       neverRan: 1,
       fieldCountSamples: 3,
+      fieldLimitRejections: 1,
       totalFieldsScanned: 218,
       maxFieldsScanned: 217,
       fastCompleted: 2,
@@ -386,6 +389,7 @@ test("persists allowlisted records across reopen, summarizes in SQLite and enfor
       incomplete: 1,
       neverRan: 1,
       fieldCountSamples: 1,
+      fieldLimitRejections: 1,
       totalFieldsScanned: 0,
       maxFieldsScanned: 0,
       fastCompleted: 0,

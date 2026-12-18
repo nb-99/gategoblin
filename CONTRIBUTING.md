@@ -200,15 +200,19 @@ Pass `createDiagnostics()` as the scanner's `diagnostics` sink. Its `summary()`
 counts completed scans taking at most 5 ms and the subset delayed at least
 25 ms by one earlier request. The default keeps 1,024 records in memory.
 
-Read `fieldsScanned` in `snapshot()` for the number of nonempty fields the
-helper finished checking per request. A retry counts each field only once.
-The final combined check adds no fields. A single delivery counts as one
-regardless of its chunk count. A request that never ran reports zero.
-Rejections before scanner submission have no timing record.
+Read `fieldsScanned` in the sink's `snapshot()` for the number of nonempty
+fields the helper finished checking per request. A single nonempty delivery
+counts as one regardless of its chunk count. The JSON serialization and the
+direct concatenation of multiple blocks each count as a field. Retrying a
+field or rechecking fields together adds nothing. A request that never ran
+reports zero. A `field-limit` rejection records zero attempts and zero fields,
+even when the hook stops building the snapshot before scanner submission.
 
-Both memory and SQLite summaries report `totalFieldsScanned`, `maxFieldsScanned`
-and `fieldCountSamples`. Older SQLite records have no field count and do not
-contribute to those metrics. The records contain no field names or values.
+Both memory and SQLite summaries report `totalFieldsScanned`, `maxFieldsScanned`,
+`fieldCountSamples` and `fieldLimitRejections`. The sample count includes
+zeros but excludes older SQLite records without a measurement. The records
+contain no field names or values. The installed plugin keeps its sink private
+to the server instance.
 
 To opt in, pass `createSqliteHistoryStore({ enabled: true, trustedRoot,
 checkoutRoot, path })` as the sink's `history`. Supply a distinct database
@@ -354,7 +358,8 @@ Recheck denial and correction handling on host upgrades.
 
 Each tool hook allows 15 seconds, 512 fields and 8 MiB including newline
 separators. A default `grep` with 100 matches can use over 300 fields for
-distinct paths, lines and matched strings. The installed test checks both
+distinct paths, lines and matched strings. Several distinct matches per line
+can exceed the field limit even at 100 results. The installed test checks both
 `glob` and `grep` at their default limits, including a marked search result.
 Multiple blocks count individually and again as one concatenated field. JSON
 counts the indented serialization and each distinct nonempty key and string value.
