@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin";
 import type { ToolHooks } from "@opencode/plugin/promise/tool";
+import { isProxy } from "node:util/types";
 import type { FieldDecision } from "../scanner/findings.ts";
 import {
   type createScanner,
@@ -146,9 +147,13 @@ export async function registerToolScreening(
       const raw = original.content;
       const blocks =
         typeof raw === "string" ? [{ type: "text" as const, text: raw }] : raw;
-      if (!blocks || blocks.length > MAX_FIELDS) return;
+      if (!blocks || isProxy(blocks)) return;
+      // An earlier hook's iterator need not respect the array length.
+      const count = Array.isArray(blocks) ? blocks.length : 0;
+      if (!count || count > MAX_FIELDS) return;
       const texts: string[] = [];
-      for (const block of blocks) {
+      for (let i = 0; i < count; i++) {
+        const block = blocks[i];
         if (block?.type !== "text") return;
         const text = block.text;
         if (typeof text !== "string") return;

@@ -311,8 +311,8 @@ earlier plugin can still change a nested value through a retained reference
 while GateGoblin scans. Listing GateGoblin last cannot prevent that change.
 
 Disable tools that use [`context.tool.call`](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/tool.ts#L387-L408).
-OpenCode 2.5.0 does not identify nested calls in the hooks. In an installed
-test, a parent tool received `[REDACTED]` or a withholding notice as a
+OpenCode 2.5.0 does not identify nested calls in the hooks. In a separate
+probe, a parent tool received `[REDACTED]` or a withholding notice as a
 successful `read` result. A copy tool could write that text to a file.
 GateGoblin cannot enforce this restriction, even with Code Mode disabled.
 
