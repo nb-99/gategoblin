@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import type { Findings } from "../src/adapters/scanner/findings.ts";
 import { createScanner } from "../src/adapters/scanner/service.ts";
-import type { HelperTransport } from "../src/adapters/scanner/transport.ts";
+import {
+  MAX_INPUT_BYTES,
+  type HelperTransport,
+} from "../src/adapters/scanner/transport.ts";
 import type { ScanTiming } from "../src/diagnostics.ts";
 import { syntheticMarkers } from "./screening-corpus.ts";
 
@@ -11,7 +14,10 @@ function findings(input: string, spans: Findings["spans"] = []): Findings {
   return { bytes: Buffer.from(input), spans };
 }
 
-function rig(starts: ("missing" | "miss" | "false-positive" | "ok")[] = []) {
+function rig(
+  starts: ("missing" | "miss" | "false-positive" | "ok")[] = [],
+  notify: (message: string) => void = () => {},
+) {
   let ms = 0;
   const timers = new Map<() => void, number>();
   const events: ScanTiming[] = [];
@@ -23,6 +29,7 @@ function rig(starts: ("missing" | "miss" | "false-positive" | "ok")[] = []) {
   const exits: (() => void)[] = [];
   const scanner = createScanner({
     binary: "/test",
+    notify,
     diagnostics: { record: (event) => events.push(event) },
     clock: {
       now: () => ms,
@@ -91,6 +98,69 @@ function rig(starts: ("missing" | "miss" | "false-positive" | "ok")[] = []) {
     [Symbol.asyncDispose]: () => scanner.close(),
   };
 }
+
+test("notices explain blocked deliveries even when the display throws", async () => {
+  const notices: string[] = [];
+  const marker = syntheticMarkers[0];
+  await using r = rig([], (message) => {
+    notices.push(message);
+    throw new Error(marker);
+  });
+  await r.advance(0);
+  const action = r.scanner.screen("action", [marker]);
+  r.calls
+    .at(-1)!
+    .reply.resolve(findings(marker, [[0, Buffer.byteLength(marker)]]));
+  expect(await action).toEqual({ kind: "withheld" });
+  const pending = r.scan(marker);
+  const queued = r.scan(marker, { timeoutMs: 5 });
+  await r.advance(5);
+  expect(await queued).toEqual({ kind: "failed" });
+  r.calls.at(-1)!.reply.reject(new Error(marker));
+  await r.advance(100);
+  r.calls.at(-1)!.reply.reject(new Error(marker));
+  expect(await pending).toEqual({ kind: "failed" });
+  const recovering = r.scan(marker, { timeoutMs: 10 });
+  await r.advance(10);
+  expect(await recovering).toEqual({ kind: "failed" });
+  expect(await r.scan(marker.padEnd(MAX_INPUT_BYTES + 1))).toEqual({
+    kind: "failed",
+  });
+  await settle();
+  expect(notices).toHaveLength(5);
+  expect(notices[0]).toContain("submit the action again");
+  expect(notices[1]).toContain("deadline");
+  expect(notices[2]).toContain("could not verify");
+  expect(notices[3]).toContain("helper installation");
+  expect(notices[4]).toContain("scan limit");
+  expect(notices.join("").includes(marker)).toBeFalse();
+});
+
+test("clean, redacted, cancelled and closed requests stay quiet", async () => {
+  const notices: string[] = [];
+  await using r = rig([], (message) => notices.push(message));
+  const clean = r.scan("hello");
+  await r.advance(0);
+  await r.complete(1);
+  expect((await clean).kind).toBe("clean");
+  const marker = syntheticMarkers[0];
+  const marked = r.scan(marker);
+  r.calls
+    .at(-1)!
+    .reply.resolve(findings(marker, [[0, Buffer.byteLength(marker)]]));
+  expect((await marked).kind).toBe("redacted");
+  await r.scan(marker, { signal: AbortSignal.abort() });
+  await r.scanner.close();
+  await r.scan(marker);
+  await settle();
+  expect(r.events.map((t) => t.outcome)).toEqual([
+    "clean",
+    "redacted",
+    "cancelled",
+    "closed",
+  ]);
+  expect(notices).toEqual([]);
+});
 
 for (const blockers of [1, 10]) {
   test(`100 ms queue wait behind ${blockers} earlier request(s)`, async () => {

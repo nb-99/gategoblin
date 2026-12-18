@@ -22,6 +22,8 @@ import type {
 import {
   createDiagnostics,
   FAILURE_NOTICES,
+  HISTORY_MAX_AGE_MS,
+  HISTORY_MAX_RECORDS,
   type ScanTiming,
 } from "../src/diagnostics.ts";
 import { syntheticMarkers } from "./screening-corpus.ts";
@@ -58,6 +60,63 @@ test("disabled history store writes no file", async () => {
     await history.close();
     expect(existsSync(dbPath)).toBe(false);
     expect(sink.snapshot()).toHaveLength(1);
+  });
+});
+
+test("invalid retention and queue limits never open a database", async () => {
+  await withTempDir(async (trustedRoot) => {
+    const options = {
+      enabled: true,
+      trustedRoot,
+      checkoutRoot: process.cwd(),
+      path: join(trustedRoot, "limits.sqlite"),
+    };
+    const limits = {
+      maxAgeMs: HISTORY_MAX_AGE_MS,
+      maxRecords: HISTORY_MAX_RECORDS,
+      maxPendingWrites: 1024,
+    };
+    for (const [key, max] of Object.entries(limits)) {
+      for (const invalid of [0, 1.5, max + 1]) {
+        const history = createSqliteHistoryStore({
+          ...options,
+          [key]: invalid,
+        });
+        await history.close();
+        expect(history.lastNotice()).toBe(FAILURE_NOTICES.storageFailed);
+        expect(existsSync(options.path)).toBeFalse();
+      }
+    }
+    const allowed = createSqliteHistoryStore({ ...options, ...limits });
+    await allowed.close();
+    expect(allowed.lastNotice()).toBeNull();
+    expect(existsSync(options.path)).toBeTrue();
+  });
+});
+
+test("an idle store deletes expired rows without a write or summary", async () => {
+  await withTempDir(async (trustedRoot) => {
+    const path = join(trustedRoot, "idle.sqlite");
+    const history = createSqliteHistoryStore({
+      enabled: true,
+      trustedRoot,
+      checkoutRoot: process.cwd(),
+      path,
+      maxAgeMs: 200,
+    });
+    try {
+      await history.flush();
+      createDiagnostics({ history }).record(makeTiming());
+      await history.flush();
+      using reader = new Database(path, { readonly: true });
+      const rows = reader.query("SELECT COUNT(*) AS count FROM scan_timing");
+      expect(rows.get()).toEqual({ count: 1 });
+      await Bun.sleep(400);
+      expect(rows.get()).toEqual({ count: 0 });
+      expect(history.lastNotice()).toBeNull();
+    } finally {
+      await history.close();
+    }
   });
 });
 

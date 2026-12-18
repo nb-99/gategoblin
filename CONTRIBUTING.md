@@ -205,7 +205,7 @@ checkoutRoot, path })` as the sink's `history`. Supply a distinct database
 path per instance under a private, deployment-owned directory outside the
 checkout. Use absolute paths. Call `await history.summary()` for the retained
 window and `await history.close()` on unload. The worker prunes on open,
-write and summary, keeping at most 90 days or 1,000,000 records. Check
+write, summary and while idle. It keeps at most 90 days or 1,000,000 records. Check
 `history.lastNotice()` for dropped measurements. Clearing the option stops
 writes. The deployment owns removal of an inactive database.
 

@@ -16,11 +16,12 @@ export type WorkerRequest =
       nowMs: number;
     }
   | { type: "append"; records: readonly StoredScanTiming[]; nowMs: number }
+  | { type: "prune"; nowMs: number }
   | { type: "summary"; nowMs: number }
   | { type: "close" };
 
 export type WorkerResponse =
-  | { type: "ok" }
+  | { type: "ok"; nextExpiryMs?: number }
   | { type: "summary"; summary: ScanTimingSummary }
   | { type: "error" };
 
@@ -100,13 +101,14 @@ function init(req: Extract<WorkerRequest, { type: "init" }>): void {
 const worker = globalThis as unknown as Worker;
 worker.onmessage = ({ data: req }: MessageEvent<WorkerRequest>) => {
   try {
-    if (req.type === "init") {
-      init(req);
+    if (req.type === "close") {
+      // Finalize prepared statements before acknowledging the lock release.
+      db?.close(true);
+      db = pruneAge = pruneCount = summaryStmt = appendTx = null;
       worker.postMessage({ type: "ok" } satisfies WorkerResponse);
-    } else if (req.type === "append") {
-      appendTx!(req.records, req.nowMs);
-      worker.postMessage({ type: "ok" } satisfies WorkerResponse);
-    } else if (req.type === "summary") {
+      return;
+    }
+    if (req.type === "summary") {
       prune(req.nowMs);
       const r = summaryStmt!.get(Math.trunc(req.nowMs - maxAge)) ?? {};
       const total = r.total ?? 0,
@@ -129,12 +131,22 @@ worker.onmessage = ({ data: req }: MessageEvent<WorkerRequest>) => {
           fastDelayedByRecovery: r.fastRecovery ?? 0,
         },
       } satisfies WorkerResponse);
-    } else {
-      // Finalize prepared statements before acknowledging the lock release.
-      db?.close(true);
-      db = pruneAge = pruneCount = summaryStmt = appendTx = null;
-      worker.postMessage({ type: "ok" } satisfies WorkerResponse);
+      return;
     }
+    if (req.type === "init") init(req);
+    else if (req.type === "append") appendTx!(req.records, req.nowMs);
+    else prune(req.nowMs);
+
+    const oldest = db!
+      .query<{ recorded_at_ms: number }, []>(
+        "SELECT recorded_at_ms FROM scan_timing ORDER BY recorded_at_ms LIMIT 1",
+      )
+      .get();
+    // The age cutoff is inclusive. Expire the row on the next millisecond.
+    const response: WorkerResponse = oldest
+      ? { type: "ok", nextExpiryMs: oldest.recorded_at_ms + maxAge + 1 }
+      : { type: "ok" };
+    worker.postMessage(response);
   } catch {
     worker.postMessage({ type: "error" } satisfies WorkerResponse);
   }

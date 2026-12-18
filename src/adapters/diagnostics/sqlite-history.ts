@@ -152,10 +152,13 @@ export function createSqliteHistoryStore(options?: {
 
   let closing: Promise<void> | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  let scheduledAt: number | undefined;
   const fail = () => {
     if (state === "failed" || state === "closed") return;
     state = "failed";
     clearTimeout(timeout);
+    clearTimeout(expiry);
     inFlight = false;
     pending.length = 0;
     notice = FAILURE_NOTICES.storageFailed;
@@ -192,11 +195,27 @@ export function createSqliteHistoryStore(options?: {
     });
   };
 
+  function scheduleExpiry(at: number | undefined) {
+    if (closing || state === "failed" || scheduledAt === at) return;
+    clearTimeout(expiry);
+    scheduledAt = at;
+    if (at === undefined) return;
+    // A 90-day window exceeds the maximum delay of one timer.
+    const delay = Math.min(2_147_483_647, Math.max(1, at - now()));
+    expiry = setTimeout(() => {
+      scheduledAt = undefined;
+      if (state === "ready" && !closing)
+        send({ type: "prune", nowMs: now() }, () => {});
+    }, delay);
+    expiry.unref();
+  }
+
   worker.onmessage = (e) => {
     if (e.data.type === "error") return fail();
     clearTimeout(timeout);
     const receive = replies.shift();
     if (replies.length) timeout = setTimeout(fail, 2000);
+    if (e.data.type === "ok") scheduleExpiry(e.data.nextExpiryMs);
     receive?.(e.data);
   };
   worker.onerror = fail;
@@ -255,6 +274,7 @@ export function createSqliteHistoryStore(options?: {
     lastNotice: () => notice,
     flush,
     close() {
+      clearTimeout(expiry);
       closing ??= flush().then(async () => {
         if (state !== "ready") return;
         await new Promise<void>((res) => send({ type: "close" }, () => res()));
