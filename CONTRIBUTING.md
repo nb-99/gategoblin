@@ -316,7 +316,7 @@ returns only the screened message.
 
 Each hook allows 15 seconds, 97 fields and 8 MiB including newline separators.
 Multiple blocks count individually and again as one concatenated field. JSON
-counts the serialization and each distinct nonempty key and string value.
+counts the indented serialization and each distinct nonempty key and string value.
 GateGoblin limits each JSON snapshot to 65,536 values, including containers.
 It restores line breaks in the scanner's copy of the serialization. Otherwise
 a multiline configuration file can turn into one long line and time out.
