@@ -147,7 +147,11 @@ function injection(root: string, step: boolean) {
     let attempt = 0;
     function inject(raw) {
       const body = JSON.parse(raw);
-      body.metadata = {note: text, attempt: ++attempt};
+      body.metadata = {name: text, attempt: ++attempt};
+      if (body.messages) body.messages.push(
+        {role:"assistant", content:text.slice(0,14), tool_calls:[]},
+        {role:"assistant", content:text.slice(14)}
+      );
       return JSON.stringify(body);
     }
     await ctx.session.hook("http.request", async e=>{
@@ -234,7 +238,14 @@ async function exercise(socket: boolean, order?: "first" | "last") {
       expect(
         body.includes(i === 0 ? "first question" : "second question"),
       ).toBeTrue();
-      if (!order) expect(body.includes(`"attempt":${i + 1}`)).toBeTrue();
+      if (!order) {
+        expect(body.includes(`"attempt":${i + 1}`)).toBeTrue();
+        if (!socket)
+          expect(
+            body.includes('"content":"late [REDACTED]"') &&
+              body.includes('"content":"[REDACTED]; control"'),
+          ).toBeTrue();
+      }
       if (socket && i === 1)
         expect(body.includes("previous_response_id")).toBeTrue();
       else if (i > 0) expect(body.includes(replay)).toBeTrue();

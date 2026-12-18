@@ -23,19 +23,23 @@ async function readBody(request: Request, deadline: number) {
     )
   )
     throw new Error(refusal);
+  const { signal } = request;
+  signal.throwIfAborted();
   const reader = request.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let remaining = MAX_INPUT_BYTES;
   let text = "";
-  let expired = false;
-  const timer = setTimeout(() => {
-    expired = true;
+  let cancelled = false;
+  const cancel = () => {
+    cancelled = true;
     void reader.cancel().catch(() => {});
-  }, deadline - performance.now());
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, deadline - performance.now());
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (expired || performance.now() >= deadline) throw new Error(refusal);
+      if (cancelled || performance.now() >= deadline) throw new Error(refusal);
       if (done) return text + decoder.decode();
       remaining -= value.byteLength;
       if (remaining < 0) throw new Error(refusal);
@@ -43,7 +47,8 @@ async function readBody(request: Request, deadline: number) {
     }
   } finally {
     clearTimeout(timer);
-    void reader.cancel().catch(() => {});
+    signal.removeEventListener("abort", cancel);
+    cancel();
     reader.releaseLock();
   }
 }
@@ -59,10 +64,8 @@ function textBlock(value: unknown): value is { text: string } {
 
 type ReplyPart = { text: string; replace: (text: string) => void };
 
-function assistantText(message: unknown): ReplyPart[] {
+function assistantText(message: object): ReplyPart[] {
   if (
-    !message ||
-    typeof message !== "object" ||
     !("role" in message) ||
     message.role !== "assistant" ||
     !("content" in message)
@@ -89,18 +92,16 @@ function assistantText(message: unknown): ReplyPart[] {
 
 // Reasoning can separate commentary and the final answer within one reply.
 // A user message or a tool call still ends the run.
-function assistantRuns(value: object) {
+function assistantRuns(messages: unknown) {
   const runs: ReplyPart[][] = [];
-  if (!("input" in value) || !Array.isArray(value.input)) return runs;
+  if (!Array.isArray(messages)) return runs;
   let run: ReplyPart[] | undefined;
-  for (const message of value.input as unknown[]) {
-    if (
-      message &&
-      typeof message === "object" &&
-      "type" in message &&
-      message.type === "reasoning"
-    )
+  for (const message of messages as unknown[]) {
+    if (!message || typeof message !== "object") {
+      run = undefined;
       continue;
+    }
+    if ("type" in message && message.type === "reasoning") continue;
     const blocks = assistantText(message);
     if (!blocks.length) run = undefined;
     else if (!run) run = blocks;
@@ -108,6 +109,14 @@ function assistantRuns(value: object) {
       if (runs.at(-1) !== run) runs.push(run);
       run.push(...blocks);
     }
+    // Chat Completions can attach a call to the last text of a reply.
+    if (
+      ("tool_calls" in message &&
+        Array.isArray(message.tool_calls) &&
+        message.tool_calls.length) ||
+      ("function_call" in message && message.function_call)
+    )
+      run = undefined;
   }
   return runs;
 }
@@ -188,7 +197,7 @@ function requestViews(wire: string) {
     }
     if (
       typeof item !== "string" ||
-      !/^\s*[\[{]/.test(item) ||
+      !/^\s*[\[{"]/.test(item) ||
       encoded.has(item)
     )
       return item;
@@ -219,7 +228,10 @@ function requestViews(wire: string) {
   )
     throw new Error(refusal);
   const joined = groups.map((texts) => texts.join(""));
-  const runs = assistantRuns(value);
+  const runs = [
+    ...assistantRuns("input" in value && value.input),
+    ...assistantRuns("messages" in value && value.messages),
+  ];
   for (const run of runs) joined.push(run.map((b) => b.text).join(""));
   return {
     value,
@@ -230,7 +242,12 @@ function requestViews(wire: string) {
   };
 }
 
-async function scan(scanner: Scanner, wire: string, deadline: number) {
+async function scan(
+  scanner: Scanner,
+  wire: string,
+  deadline: number,
+  signal?: AbortSignal,
+) {
   const { value, encoded, groups, runs, views } = requestViews(wire);
   const snapshot = jsonSnapshot(
     views,
@@ -241,6 +258,7 @@ async function scan(scanner: Scanner, wire: string, deadline: number) {
   if (!snapshot) throw new Error(refusal);
   const { fields } = snapshot;
   const result = await scanner.screenRequestFields(fields, {
+    ...(signal && { signal }),
     timeoutMs: deadline - performance.now(),
   });
   if (result.kind === "failed") throw new Error(refusal);
@@ -251,11 +269,13 @@ async function screenRequest(
   scanner: Scanner,
   wire: string,
   deadline = performance.now() + DEFAULT_TIMEOUT_MS,
+  signal?: AbortSignal,
 ) {
   const { value, encoded, groups, runs, fields, result } = await scan(
     scanner,
     wire,
     deadline,
+    signal,
   );
   if (result.kind === "clean") return wire;
 
@@ -294,7 +314,16 @@ async function screenRequest(
     );
     if (original === next) continue;
     if (original === source) edits.set(source, next);
-    else {
+    else if (typeof doc === "string") {
+      // Preserve whitespace around the literal. Its escapes may be the very
+      // reason the scanner could only edit the decoded text.
+      edits.set(
+        source,
+        source.slice(0, source.indexOf('"')) +
+          next +
+          source.slice(source.lastIndexOf('"') + 1),
+      );
+    } else {
       // A formatted example is ordinary text. Keep its whitespace and number
       // spellings when the raw edit also satisfies every decoded edit.
       const text = edits.get(source);
@@ -320,10 +349,18 @@ async function screenRequest(
     edits.has(value.prompt_cache_key)
   )
     delete value.prompt_cache_key;
-  const screened = JSON.stringify(value, replace);
+  // JSON.stringify binds `this` to the containing object. Request metadata
+  // uses caller-defined keys, even when they coincide with protocol IDs.
+  const metadata = "metadata" in value ? value.metadata : undefined;
+  const screened = JSON.stringify(
+    value,
+    function (this: unknown, key, item: unknown) {
+      return replace(key, item, this !== metadata);
+    },
+  );
   if (
     screened === wire ||
-    (await scan(scanner, screened, deadline)).result.kind !== "clean"
+    (await scan(scanner, screened, deadline, signal)).result.kind !== "clean"
   )
     throw new Error(refusal);
   return screened;
@@ -343,12 +380,10 @@ export async function registerRequestScreening(
         scanner,
         await readBody(request, deadline),
         deadline,
+        request.signal,
       );
-      event.request = new Request(request.url, {
-        method: "POST",
-        headers,
-        body,
-      });
+      request.signal.throwIfAborted();
+      event.request = new Request(request, { headers, body });
     } catch {
       // The host short-circuits before dispatch. Never include a parser error.
       event.response = Response.json(
