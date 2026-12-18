@@ -124,7 +124,11 @@ test("the table preserves denials and approves only the six eligible cases", () 
     const input = inputFor(request);
     const decision = decidePermission(input);
     if (decision.kind === "defer") {
-      expect(decision.effect).toBe(input.effect);
+      expect(decision.effect).toBe(
+        "duringReview" in request
+          ? "The effect could not be verified."
+          : input.effect,
+      );
       expect(decision.question.trim()).not.toBe("");
     }
     return { id: request.id, effect: effects[decision.kind] };
@@ -173,6 +177,31 @@ test("native denials, human-only requests and refusals need no judge", () => {
     decidePermission({ ...request, humanOnly: false, priorRefusal: true })
       .reason,
   ).toBe("prior-refusal");
+});
+
+test("stale assessments never describe the current effect, even under another exclusion", () => {
+  const assessed = {
+    action: "read",
+    target: "parser",
+    instructions: "Review the parser.",
+  };
+  const current = { ...assessed, target: "lexer" };
+  for (const evidence of ["stale", { assessed, current }] as const) {
+    for (const override of [
+      {},
+      { scope: "unknown" },
+      { effect: "" },
+      { priorRefusal: true },
+    ] as const) {
+      const decision = decidePermission({ ...rollback, evidence, ...override });
+      expect(decision.kind === "defer" && decision.effect).toBe(
+        "The effect could not be verified.",
+      );
+      expect(decision.reason).toBe(
+        "priorRefusal" in override ? "prior-refusal" : "stale-evidence",
+      );
+    }
+  }
 });
 
 test("deferrals explain the unresolved risk or missing evidence", () => {

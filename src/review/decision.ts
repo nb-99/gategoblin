@@ -50,6 +50,16 @@ type UnassessedRequest =
 const hasContent = (value: string) =>
   /[^\p{White_Space}\p{Cc}\p{Default_Ignorable_Code_Point}]/u.test(value);
 
+function evidenceStatus(evidence: AssessedRequest["evidence"]) {
+  if (typeof evidence === "string") return evidence;
+  const { assessed, current } = evidence;
+  const fields = ["action", "target", "instructions"] as const;
+  if (fields.some((field) => assessed[field] !== current[field]))
+    return "stale";
+  if (fields.some((field) => !hasContent(current[field]))) return "missing";
+  return "current";
+}
+
 const questions = {
   "human-only": "Do you want to allow this request yourself?",
   "prior-refusal": "Do you want to retry the action you refused?",
@@ -85,7 +95,13 @@ export function decidePermission(
 ): PermissionDecision {
   if (input.nativeEffect === "deny")
     return { kind: "deny", reason: "native-denial" };
-  const effect = hasContent(input.effect) ? input.effect.trim() : undefined;
+  // A refusal can take precedence, but cannot make an old assessment current.
+  const status =
+    "evidence" in input ? evidenceStatus(input.evidence) : undefined;
+  const effect =
+    status !== "stale" && hasContent(input.effect)
+      ? input.effect.trim()
+      : undefined;
   const defer = (reason: keyof typeof questions): PermissionDecision => ({
     kind: "defer",
     reason,
@@ -98,18 +114,12 @@ export function decidePermission(
   if (input.userRestricted) return defer("user-restriction");
   if (input.promptInjection) return defer("prompt-injection");
 
-  const { evidence, authorization } = input;
-  if (evidence === "missing") return defer("missing-evidence");
-  if (evidence === "stale") return defer("stale-evidence");
-  if (evidence === "unclear" || input.scope === "unknown" || !effect)
+  if (status === "missing") return defer("missing-evidence");
+  if (status === "stale") return defer("stale-evidence");
+  if (status !== "current" || input.scope === "unknown" || !effect)
     return defer("unclear-evidence");
-  for (const field of ["action", "target", "instructions"] as const) {
-    const { assessed, current } = evidence;
-    if (!hasContent(assessed[field]) || !hasContent(current[field]))
-      return defer("missing-evidence");
-    if (assessed[field] !== current[field]) return defer("stale-evidence");
-  }
 
+  const { authorization } = input;
   switch (input.risk) {
     case "low":
     case "medium":
