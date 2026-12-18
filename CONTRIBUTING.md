@@ -408,9 +408,10 @@ on replay. If the helper fails twice, the affected payload never arrives.
 A fresh request in the same session can succeed after recovery.
 
 Use UTF-8 JSON as serialized by `JSON.stringify`. The scanner checks structured
-context, decoded keys and strings, embedded JSON objects and arrays, and
-text blocks joined within each `content` or `output` array. On Responses
-replays, it joins assistant strings and text blocks across reasoning items.
+context, decoded keys and strings, embedded JSON objects, arrays and string
+literals, and text blocks joined within each `content` or `output` array.
+It joins consecutive assistant messages in Chat Completions and Responses.
+Reasoning items can separate parts of the same Responses reply.
 User messages and tool calls end the run. A single match spanning commentary
 and the final answer gets a replacement in each affected item.
 

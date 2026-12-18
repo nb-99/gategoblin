@@ -122,8 +122,62 @@ test("request hooks preserve clean bytes and withhold lossy or unverifiable payl
   }
 });
 
+test("HTTP replacements preserve transport options and cancellation", async () => {
+  const { scanner, hooks, session } = requestHooks();
+  try {
+    const during = new AbortController();
+    await registerRequestScreening(session, {
+      ...scanner,
+      screenRequestFields(fields, options) {
+        const result = scanner.screenRequestFields(fields, options);
+        if (fields.includes("interrupt")) during.abort();
+        return result;
+      },
+    });
+    const http = hooks.get("http.request")!;
+    function event(
+      signal: AbortSignal,
+      content: string,
+    ): { request: Request; response?: Response } {
+      const body = JSON.stringify({ input: content });
+      return {
+        request: new Request("http://127.0.0.1/v1/responses", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "content-length": String(body.length),
+          },
+          redirect: "error",
+          cache: "no-store",
+          signal,
+          body,
+        }),
+      };
+    }
+    const controller = new AbortController();
+    const marked = event(controller.signal, fixture);
+    await http(marked);
+    expect(marked.response).toBeUndefined();
+    expect(await marked.request.text()).toBe(
+      JSON.stringify({ input: "[REDACTED]" }),
+    );
+    expect(marked.request.headers.has("content-length")).toBeFalse();
+    controller.abort();
+    const cancelled = event(during.signal, "interrupt");
+    await http(cancelled);
+    expect([
+      marked.request.redirect,
+      marked.request.cache,
+      marked.request.signal.aborted,
+      cancelled.response?.status,
+    ]).toEqual(["error", "no-store", true, 403]);
+  } finally {
+    await scanner.close();
+  }
+});
+
 for (const transport of ["http.request", "experimental.ws.send"]) {
-  test(`${transport} screens split Responses items and rejects ambiguous history`, async () => {
+  test(`${transport} screens split replies and rejects ambiguous history`, async () => {
     const { scanner, hooks, session } = requestHooks();
     try {
       await registerRequestScreening(session, scanner);
@@ -178,8 +232,12 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
           ...between,
           message("[REDACTED]; right", last),
         ];
-        if ((await deliver({ input })) !== JSON.stringify({ input: expected }))
-          wrong.push(`assistant ${first}/${last}`);
+        for (const key of between.length ? ["input"] : ["messages", "input"])
+          if (
+            (await deliver({ [key]: input })) !==
+            JSON.stringify({ [key]: expected })
+          )
+            wrong.push(`${key} assistant ${first}/${last}`);
       }
       for (const boundary of [
         { role: "user", content: "next" },
@@ -208,8 +266,61 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
         input: [{ type: "function_call", name: "lookup", arguments: args }],
       });
       const escaped = fixture.replace("g", "\\u0067");
+      const quoted = `"${escaped}"`;
+      const scalar = (value: string) => ({
+        messages: [{ role: "tool", tool_call_id: "call_1", content: value }],
+      });
+      if (
+        (await deliver(scalar(quoted))) !==
+        JSON.stringify(scalar('"[REDACTED]"'))
+      )
+        wrong.push("quoted string");
+      // The assignment is recognizable only after decoding the quoted value.
+      const assignment = JSON.stringify(`token = "${token}"`);
+      const edited = JSON.stringify('token = "[REDACTED]"');
+      if (
+        (await deliver(scalar(assignment))) !== JSON.stringify(scalar(edited))
+      )
+        wrong.push("quoted assignment");
+      if (
+        (await deliver(call(JSON.stringify({ note: assignment })))) !==
+        JSON.stringify(call(JSON.stringify({ note: edited })))
+      )
+        wrong.push("nested assignment");
+      const metadata = (text: string) => ({
+        model: "chat",
+        metadata: { name: text, id: text, role: "example" },
+      });
+      if (
+        (await deliver(metadata(fixture))) !==
+        JSON.stringify(metadata("[REDACTED]"))
+      )
+        wrong.push("metadata");
+      const tools = {
+        messages: [
+          {
+            ...message(fixture.slice(0, 12), true),
+            tool_calls: [
+              { type: "function", function: { name: "read", arguments: "{}" } },
+            ],
+          },
+          message(fixture.slice(12), true),
+        ],
+      };
+      expect((await deliver(tools)) === JSON.stringify(tools)).toBeTrue();
       const duplicate = `{"note":"${escaped}","n\\u006fte":"control"}`;
       const blocked = {
+        identifier: {
+          ...metadata(fixture),
+          input: [
+            {
+              id: fixture,
+              type: "message",
+              role: "assistant",
+              content: "control",
+            },
+          ],
+        },
         output: {
           input: [
             { type: "function_call_output", call_id: "call_1", output },
