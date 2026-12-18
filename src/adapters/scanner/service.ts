@@ -18,7 +18,8 @@ import {
 const capacity = 32;
 const byteBudget = 32 * 1024 * 1024;
 const attemptMs = 5000;
-const maxFields = 1 + 32 * 3; // Prompt and up to three fields per attachment.
+export const MAX_ATTACHMENTS = 32;
+const maxFields = 1 + MAX_ATTACHMENTS * 3;
 export const DEFAULT_TIMEOUT_MS = 15_000;
 const marker =
   "ghp_" + createHash("sha256").update("readiness").digest("hex").slice(0, 36);
@@ -264,13 +265,7 @@ export function createScanner(options: Options) {
           const combined = await current.scan(inputs.join("\n"));
           if (current !== helper || request !== queue[0]) return;
           // Revocation applies until settlement. Do not yield after reading trust.
-          result = renderFields(
-            inputs,
-            individual,
-            combined,
-            MAX_SPANS,
-            options.trust,
-          );
+          result = renderFields(inputs, individual, combined, options.trust);
         }
       } else {
         const input = inputs[0]!;

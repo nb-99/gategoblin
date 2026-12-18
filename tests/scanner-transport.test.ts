@@ -6,41 +6,13 @@ import {
   MAX_INPUT_BYTES,
   startHelper,
 } from "../src/adapters/scanner/transport.ts";
+import { writeHelper } from "./scanner-fixture.ts";
 
 const marker = "GG_SYNTHETIC_SECRET_TOKEN_9876543210";
 
-// The client sends only one request at a time. Consume each body before
-// sending a scripted response, even for a frame larger than the pipe.
-function fixture(
-  directory: string,
-  reply: string,
-  greeting = "gategoblin/1 betterleaks/2.0.3 re2 lazy\n",
-) {
+function fixture(directory: string, reply: string, greeting?: string) {
   const path = join(directory, "helper");
-  writeFileSync(
-    path,
-    `#!${process.execPath}
-    await Bun.write(Bun.stdout,${JSON.stringify(greeting)});
-    let header = Buffer.alloc(8), used = 0, last = 0;
-    for await (let chunk of Bun.stdin.stream()) {
-      if (used < 8) {
-        const n = Math.min(8-used,chunk.length);
-        header.set(chunk.subarray(0,n),used);
-        used += n;
-        chunk = chunk.subarray(n);
-        if (used < 8) continue;
-      }
-      const id = header.readUInt32BE(), length = header.readUInt32BE(4);
-      used += chunk.length;
-      if (used < length + 8) continue;
-      if (used !== length + 8 || id !== ++last) process.exit(1);
-      used = 0;
-      const clean = Buffer.concat([header,Buffer.alloc(4)]);
-      ${reply}
-    }
-  `,
-    { mode: 0o700 },
-  );
+  writeHelper(path, reply, greeting);
   return startHelper(path);
 }
 

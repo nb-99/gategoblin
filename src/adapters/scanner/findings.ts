@@ -33,13 +33,12 @@ export function render(
 export type FieldDecision =
   { kind: "clean" | "redacted"; fields: string[] } | { kind: "failed" };
 
-// Keep standalone detections even when joining changes their context. The
-// joined scan also finds literal repeats and matches split across fields.
+// Only the joined scan can cover literal repeats in other fields. If it
+// loses a standalone finding, we cannot rely on that repeat coverage.
 export function renderFields(
   fields: readonly string[],
   individual: readonly (readonly ByteSpan[])[],
   { bytes, spans: combined }: Findings,
-  limit: number,
   trust?: FixtureTrust,
 ): FieldDecision {
   const output: string[] = [];
@@ -48,29 +47,22 @@ export function renderFields(
   let changed = false;
   for (const [i, field] of fields.entries()) {
     const end = offset + Buffer.byteLength(field);
-    const ranges = [...individual[i]!];
+    const standalone = individual[i]!;
+    let matched = 0;
+    const ranges: ByteSpan[] = [];
     while (next < combined.length && combined[next]![0] < end) {
       const [a, b] = combined[next++]!;
       if (a < offset || b > end) return { kind: "failed" };
-      ranges.push([a - offset, b - offset]);
+      const range: ByteSpan = [a - offset, b - offset];
+      const expected = standalone[matched];
+      if (expected && range[0] === expected[0] && range[1] === expected[1])
+        matched++;
+      ranges.push(range);
     }
-    // An exact duplicate is safe. Different overlapping ranges would make
-    // the original fixture boundaries ambiguous.
-    ranges.sort(([a], [b]) => a - b);
-    const unique: ByteSpan[] = [];
-    for (const span of ranges) {
-      const last = unique.at(-1);
-      if (last && last[1] > span[0]) {
-        if (last[0] !== span[0] || last[1] !== span[1])
-          return { kind: "failed" };
-        continue;
-      }
-      if (--limit < 0) return { kind: "failed" };
-      unique.push(span);
-    }
+    if (matched !== standalone.length) return { kind: "failed" };
     const text = render(
       field,
-      { bytes: bytes.subarray(offset, end), spans: unique },
+      { bytes: bytes.subarray(offset, end), spans: ranges },
       trust,
     );
     offset = end + 1; // The joined scan separates fields with one LF byte.

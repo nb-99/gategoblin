@@ -267,8 +267,9 @@ GateGoblin validates all fields before queuing one request. The scanner checks
 each field separately to preserve its detection context and the original
 fields together to detect repeats. This can double scan time for large files.
 Both passes share the five-second attempt limit and the scanner's match limit.
-A finding that crosses a field boundary or overlaps another finding ambiguously
-blocks the submission.
+GateGoblin blocks the submission if a finding crosses a field boundary or
+the combined scan fails to reproduce any individual finding exactly.
+
 Submit up to 32 inline `data:text/plain` files as UTF-8 without binary controls.
 Use percent encoding or canonical base64. The optional `;charset=utf-8`
 precedes `;base64`. All fields share 15 seconds and an 8 MiB limit, including

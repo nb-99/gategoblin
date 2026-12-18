@@ -3,12 +3,14 @@ import {
   mkdirSync,
   mkdtempDisposableSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writeHelper } from "../scanner-fixture.ts";
 import { syntheticMarkers } from "../screening-corpus.ts";
 import { containsText, reply } from "./provider.ts";
 import { createSession, project, record, withServer } from "./server.ts";
@@ -175,6 +177,102 @@ test("the installed plugin screens prompts and owns one helper per lifecycle", a
       await blocked(api(`${session}/prompt`, { text: marker }));
     });
     expect(received).toEqual([true, true, true]);
+  } finally {
+    await provider.stop(true);
+  }
+}, 60000);
+
+test("attachment failures discard both attempts and admit only a fresh prompt after recovery", async () => {
+  using temp = mkdtempDisposableSync(join(tmpdir(), "admission-failure-"));
+  const root = realpathSync(temp.path);
+  const plugin = install(root);
+  const binary = join(plugin, "bin/gategoblin-scanner");
+  const marker = syntheticMarkers[0];
+  const received: boolean[] = [];
+  const provider = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const body = await request.text();
+      received.push(
+        body.includes("fresh: [REDACTED]") &&
+          !body.includes(marker) &&
+          !body.includes("rejected prompt"),
+      );
+      return reply(false);
+    },
+  });
+  try {
+    const options = project(
+      root,
+      `http://127.0.0.1:${provider.port}/v1`,
+      "sample",
+      plugin,
+    );
+    for (const fault of ["malformed", "timeout"]) {
+      const attempts = join(root, fault);
+      renameSync(binary, binary + ".real");
+      // Pass both readiness checks and the prompt. Restore the real helper
+      // before failing the retry so replacement cannot race the test.
+      writeHelper(
+        binary,
+        `
+        if(id===1){
+          const marked=Buffer.concat([clean, Buffer.alloc(8)]);
+          marked.writeUInt32BE(1,8);
+          marked.writeUInt32BE(8,12);
+          marked.writeUInt32BE(length-1,16);
+          await Bun.write(Bun.stdout,marked);
+          continue;
+        }
+        if(id===4 && length===${Buffer.byteLength(marker)}) {
+          const fs=await import("node:fs");
+          const path=${JSON.stringify(attempts)};
+          fs.appendFileSync(path,"x");
+          if(fs.statSync(path).size===2) fs.renameSync(${JSON.stringify(binary + ".real")},${JSON.stringify(binary)});
+          ${fault === "timeout" ? "await Bun.sleep(30000);" : "clean.writeUInt32BE(0);"}
+        }
+        await Bun.write(Bun.stdout,clean);
+      `,
+      );
+      received.length = 0;
+      await withServer(options, async (api) => {
+        const session = await createSession(api);
+        const start = performance.now();
+        await blocked(
+          api(`${session}/prompt`, {
+            text: "rejected prompt",
+            files: [{ uri: `data:text/plain,${marker}` }],
+          }),
+        );
+        if (fault === "timeout")
+          expect(performance.now() - start).toBeGreaterThanOrEqual(10000);
+        expect(readFileSync(attempts, "utf8")).toBe("xx");
+        for (const endpoint of ["inbox", "message"]) {
+          const result = await api(`${session}/${endpoint}`);
+          expect(
+            record(result) &&
+              Array.isArray(result.data) &&
+              result.data.length === 0,
+          ).toBeTrue();
+        }
+        expect(received).toHaveLength(0);
+        await api(`${session}/prompt`, { text: `fresh: ${marker}` });
+        await api(`experimental/${session}/wait`, {});
+        expect(received).toEqual([true]);
+        const history = await api(`${session}/message`);
+        if (!record(history) || !Array.isArray(history.data))
+          throw new Error("Missing history");
+        const users: unknown[] = history.data.filter(
+          (m: unknown) => record(m) && m.type === "user",
+        );
+        expect(
+          users.length === 1 &&
+            record(users[0]) &&
+            users[0].text === "fresh: [REDACTED]",
+        ).toBeTrue();
+      });
+    }
   } finally {
     await provider.stop(true);
   }

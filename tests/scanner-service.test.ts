@@ -3,6 +3,7 @@ import type { Findings } from "../src/adapters/scanner/findings.ts";
 import { createScanner } from "../src/adapters/scanner/service.ts";
 import {
   MAX_INPUT_BYTES,
+  MAX_SPANS,
   type HelperTransport,
 } from "../src/adapters/scanner/transport.ts";
 import type { ScanTiming } from "../src/diagnostics.ts";
@@ -98,6 +99,56 @@ function rig(
     [Symbol.asyncDispose]: () => scanner.close(),
   };
 }
+
+test("the joined scan must retain every standalone finding before releasing repeats", async () => {
+  await using r = rig();
+  await r.advance(0);
+  const fields = ["token = SAMPLE", "SAMPLE"];
+  async function batch(combined: Findings["spans"]) {
+    const result = r.scanner.screenFields(fields);
+    for (const spans of [[[8, 14]], [], combined] as const) {
+      const call = r.calls.at(-1)!;
+      call.reply.resolve(findings(call.input, spans));
+      await settle();
+    }
+    return result;
+  }
+  expect(await batch([])).toEqual({ kind: "failed" });
+  expect(await batch([[7, 14]])).toEqual({ kind: "failed" });
+  expect(
+    await batch([
+      [8, 14],
+      [14, 15],
+    ]),
+  ).toEqual({ kind: "failed" });
+  expect(
+    await batch([
+      [0, 8],
+      [8, 14],
+      [15, 21],
+    ]),
+  ).toEqual({
+    kind: "redacted",
+    fields: ["[REDACTED][REDACTED]", "[REDACTED]"],
+  });
+});
+
+test("standalone findings share one limit across the batch", async () => {
+  await using r = rig();
+  await r.advance(0);
+  const result = r.scanner.screenFields(["x".repeat(MAX_SPANS), "y"]);
+  const spans = Array.from(
+    { length: MAX_SPANS },
+    (_, i) => [i, i + 1] as const,
+  );
+  for (const ranges of [spans, [[0, 1]]] as const) {
+    const call = r.calls.at(-1)!;
+    call.reply.resolve(findings(call.input, ranges));
+    await settle();
+  }
+  expect(r.calls).toHaveLength(2);
+  expect(await result).toEqual({ kind: "failed" });
+});
 
 test("invalid later fields and oversized batches never start a scan", async () => {
   await using r = rig();
