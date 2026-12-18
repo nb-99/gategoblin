@@ -22,6 +22,27 @@ import { patterns } from "./scanners/patterns.ts";
 const binary = executable("GATEGOBLIN_TEST_SCANNER");
 const [fixture, other, multiline] = syntheticMarkers;
 
+test("a scan submitted by diagnostics runs exactly once", async () => {
+  const events: ScanTiming[] = [];
+  let next: ReturnType<typeof scanner.screen> | undefined;
+  const scanner = createScanner({
+    binary,
+    diagnostics: {
+      record(event) {
+        events.push(event);
+        if (events.length === 1) next = scanner.screen("action", [fixture]);
+      },
+    },
+  });
+  try {
+    expect((await scanner.screen("content", ["first"])).kind).toBe("clean");
+    expect(await next).toEqual({ kind: "withheld" });
+    expect(events.map((event) => event.attempts)).toEqual([1, 1]);
+  } finally {
+    await scanner.close();
+  }
+});
+
 test("debug content passes through the scanner while only timing reaches history", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "scanner-history-"));
   const history = createSqliteHistoryStore({
