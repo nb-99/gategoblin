@@ -259,9 +259,18 @@ async function verifyTools(
             ).toBeTrue();
           expect(record(event) && record(event.error)).toBe(!!sample.error);
           expect(terminalText(event, sample) === expected).toBeTrue();
-          expect(requests.length).toBe(2);
           checkDelivery(requests, sample);
           expect(JSON.stringify(requests).includes(unsafe)).toBeFalse();
+          if (sample.call?.name === unsafe) {
+            // The provider requires the original function identifier. Do not
+            // send the flagged name or an invalid replacement on replay.
+            expect(requests.length).toBe(1);
+            const history = JSON.stringify(await api(`${session}/message`));
+            expect(history.includes('"outcome":"failed"')).toBeTrue();
+            index++;
+            continue;
+          }
+          expect(requests.length).toBe(2);
           if (sample.reply) {
             expect(deltas.join("").includes(sample.reply.join(""))).toBeTrue();
             expect(

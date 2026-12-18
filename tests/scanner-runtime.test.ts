@@ -30,7 +30,7 @@ import { patterns } from "./scanners/patterns.ts";
 const binary = executable("GATEGOBLIN_TEST_SCANNER");
 const [fixture, other, multiline] = syntheticMarkers;
 
-test("request hooks preserve clean bytes and withhold lossy or unverifiable payloads", async () => {
+function requestHooks() {
   type Session = Parameters<typeof registerRequestScreening>[0];
   const hooks = new Map<string, (event: unknown) => Promise<void>>();
   const session = {
@@ -39,8 +39,13 @@ test("request hooks preserve clean bytes and withhold lossy or unverifiable payl
     },
   };
   const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
+  return { scanner, hooks, session: session as Session };
+}
+
+test("request hooks preserve clean bytes and withhold lossy or unverifiable payloads", async () => {
+  const { scanner, hooks, session } = requestHooks();
   try {
-    await registerRequestScreening(session as Session, scanner);
+    await registerRequestScreening(session, scanner);
     const send = hooks.get("experimental.ws.send")!;
     const http = hooks.get("http.request")!;
     const original = JSON.stringify({
@@ -116,6 +121,143 @@ test("request hooks preserve clean bytes and withhold lossy or unverifiable payl
     await scanner.close();
   }
 });
+
+for (const transport of ["http.request", "experimental.ws.send"]) {
+  test(`${transport} screens split Responses items and rejects ambiguous history`, async () => {
+    const { scanner, hooks, session } = requestHooks();
+    try {
+      await registerRequestScreening(session, scanner);
+      const run = hooks.get(transport)!;
+      async function deliver(body: object) {
+        const wire = JSON.stringify(body);
+        if (transport === "http.request") {
+          const e: { request: Request; response?: Response } = {
+            request: new Request("http://127.0.0.1/v1/responses", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: wire,
+            }),
+          };
+          await run(e);
+          if (e.response) {
+            expect(e.response.status).toBe(403);
+            return undefined;
+          }
+          return e.request.text();
+        }
+        const e = { frame: wire };
+        try {
+          await run(e);
+          return e.frame;
+        } catch (error) {
+          expect(
+            error instanceof Error &&
+              error.message.startsWith("GateGoblin could not verify"),
+          ).toBeTrue();
+          return undefined;
+        }
+      }
+      const message = (text: string, plain: boolean) => ({
+        role: "assistant",
+        content: plain ? text : [{ type: "output_text", text }],
+      });
+      const reasoning = { type: "reasoning", id: "rs_1", summary: [] };
+      const wrong: string[] = [];
+      for (const [first, last, between] of [
+        [false, false, [reasoning]],
+        [true, true, []],
+        [true, false, [reasoning]],
+      ] as const) {
+        const input = [
+          message(`left ${fixture.slice(0, 12)}`, first),
+          ...between,
+          message(`${fixture.slice(12)}; right`, last),
+        ];
+        const expected = [
+          message("left [REDACTED]", first),
+          ...between,
+          message("[REDACTED]; right", last),
+        ];
+        if ((await deliver({ input })) !== JSON.stringify({ input: expected }))
+          wrong.push(`assistant ${first}/${last}`);
+      }
+      for (const boundary of [
+        { role: "user", content: "next" },
+        { type: "function_call", name: "read", arguments: "{}" },
+      ]) {
+        const separate = {
+          input: [
+            message(fixture.slice(0, 12), true),
+            boundary,
+            message(fixture.slice(12), false),
+          ],
+        };
+        expect(
+          (await deliver(separate)) === JSON.stringify(separate),
+        ).toBeTrue();
+      }
+      const token = createHash("sha256")
+        .update("example-16")
+        .digest("base64url")
+        .slice(0, 24);
+      const output = [token.slice(0, 12), token.slice(12)].map((text) => ({
+        type: "input_text",
+        text,
+      }));
+      const call = (args: string) => ({
+        input: [{ type: "function_call", name: "lookup", arguments: args }],
+      });
+      const escaped = fixture.replace("g", "\\u0067");
+      const duplicate = `{"note":"${escaped}","n\\u006fte":"control"}`;
+      const blocked = {
+        output: {
+          input: [
+            { type: "function_call_output", call_id: "call_1", output },
+            message(`token = "${token}"`, false),
+          ],
+        },
+        duplicate: call(duplicate),
+        nested: call(JSON.stringify({ options: duplicate })),
+        overwritten: call(
+          `{"content":${JSON.stringify(output)},"content":"control"}`,
+        ),
+        declaration: {
+          tools: [
+            { type: "function", name: fixture, parameters: { type: "object" } },
+          ],
+        },
+        history: {
+          messages: [
+            {
+              role: "assistant",
+              tool_calls: [
+                {
+                  type: "function",
+                  function: { name: fixture, arguments: "{}" },
+                },
+              ],
+            },
+          ],
+        },
+      };
+      for (const [label, body] of Object.entries(blocked))
+        if ((await deliver(body)) !== undefined) wrong.push(label);
+      const formatted = call(
+        JSON.stringify([{ name: 'a:b "quoted"' }, { name: "c:d" }], null, 2),
+      );
+      expect(
+        (await deliver(formatted)) === JSON.stringify(formatted),
+      ).toBeTrue();
+      expect(
+        (await deliver(call(JSON.stringify({ name: fixture })))) ===
+          JSON.stringify(call(JSON.stringify({ name: "[REDACTED]" }))),
+      ).toBeTrue();
+      expect(wrong).toEqual([]);
+    } finally {
+      await scanner.close();
+    }
+  });
+}
 
 test("a scan submitted by diagnostics runs exactly once", async () => {
   const events: ScanTiming[] = [];

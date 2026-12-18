@@ -71,14 +71,25 @@ function provider(separateItems = false) {
         const send = (event: object) => socket.send(JSON.stringify(event));
         send({ type: "response.created", response });
         const items = separateItems ? chunks.map((chunk) => [chunk]) : [chunks];
-        for (const [output_index, deltas] of items.entries()) {
+        for (const [index, deltas] of items.entries()) {
+          if (index === 1)
+            send({
+              type: "response.output_item.done",
+              output_index: 1,
+              item: {
+                type: "reasoning",
+                id: "rs_between",
+                summary: [],
+                encrypted_content: "fixture-reasoning",
+              },
+            });
+          const output_index = index === 0 ? 0 : 2;
           const id = `msg_${n}_${output_index}`;
           const item = {
             type: "message",
             id,
             role: "assistant",
-            phase:
-              output_index === items.length - 1 ? "final_answer" : "commentary",
+            phase: index === items.length - 1 ? "final_answer" : "commentary",
           };
           const text = deltas.join("");
           send({ type: "response.output_item.added", output_index, item });
@@ -284,6 +295,11 @@ test("Responses replay protects a marker divided between commentary and the fina
       expect(remote.http.length).toBe(0);
       expect(remote.frames.length).toBe(3);
       const full = remote.frames[2]!;
+      const reasoning = full.indexOf('"type":"reasoning"');
+      expect(
+        reasoning > full.indexOf("ordinary [REDACTED]") &&
+          reasoning < full.indexOf("[REDACTED]; café"),
+      ).toBeTrue();
       expect(
         full.includes("ordinary [REDACTED]") &&
           full.includes("[REDACTED]; café"),

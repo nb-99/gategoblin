@@ -57,22 +57,51 @@ function textBlock(value: unknown): value is { text: string } {
   );
 }
 
-// Responses can divide one reply between commentary and final-answer items.
-// Never join across a user message, a tool call or another non-message item.
+type ReplyPart = { text: string; replace: (text: string) => void };
+
+function assistantText(message: unknown): ReplyPart[] {
+  if (
+    !message ||
+    typeof message !== "object" ||
+    !("role" in message) ||
+    message.role !== "assistant" ||
+    !("content" in message)
+  )
+    return [];
+  const { content } = message;
+  if (typeof content === "string")
+    return [
+      {
+        text: content,
+        replace(text) {
+          message.content = text;
+        },
+      },
+    ];
+  if (!Array.isArray(content)) return [];
+  return (content as unknown[]).filter(textBlock).map((block) => ({
+    text: block.text,
+    replace(text) {
+      block.text = text;
+    },
+  }));
+}
+
+// Reasoning can separate commentary and the final answer within one reply.
+// A user message or a tool call still ends the run.
 function assistantRuns(value: object) {
-  const runs: { text: string }[][] = [];
+  const runs: ReplyPart[][] = [];
   if (!("input" in value) || !Array.isArray(value.input)) return runs;
-  let run: { text: string }[] | undefined;
+  let run: ReplyPart[] | undefined;
   for (const message of value.input as unknown[]) {
-    const blocks =
+    if (
       message &&
       typeof message === "object" &&
-      "role" in message &&
-      message.role === "assistant" &&
-      "content" in message &&
-      Array.isArray(message.content)
-        ? (message.content as unknown[]).filter(textBlock)
-        : [];
+      "type" in message &&
+      message.type === "reasoning"
+    )
+      continue;
+    const blocks = assistantText(message);
     if (!blocks.length) run = undefined;
     else if (!run) run = blocks;
     else {
@@ -85,10 +114,7 @@ function assistantRuns(value: object) {
 
 // With one unambiguous replacement, preserve the original item boundaries
 // and redact every piece of the same match. Never guess at multiple ranges.
-function redactRun(
-  blocks: { text: string }[],
-  edits: ReadonlyMap<string, string>,
-) {
+function redactRun(blocks: ReplyPart[], edits: ReadonlyMap<string, string>) {
   const source = blocks.map((b) => b.text).join("");
   const expected = edits.get(source);
   if (
@@ -113,11 +139,26 @@ function redactRun(
   for (const block of blocks) {
     const { text } = block;
     if (start < text.length && end > 0)
-      block.text =
-        text.slice(0, Math.max(0, start)) + "[REDACTED]" + text.slice(end);
+      block.replace(
+        text.slice(0, Math.max(0, start)) + "[REDACTED]" + text.slice(end),
+      );
     start -= text.length;
     end -= text.length;
   }
+}
+
+// Only called on valid JSON. Each object member contributes one colon outside
+// strings. Parsing cannot add members, but a duplicate key loses at least one,
+// even if the keys use different escapes or the lost value was another object.
+function memberCount(json: string) {
+  let count = 0;
+  let quoted = false;
+  for (let i = 0; i < json.length; i++) {
+    if (json[i] === "\\") i++;
+    else if (json[i] === '"') quoted = !quoted;
+    else if (!quoted && json[i] === ":") count++;
+  }
+  return count;
 }
 
 // Tool-call history can contain a JSON string inside another JSON string.
@@ -135,7 +176,11 @@ function requestViews(wire: string) {
   let values = MAX_JSON_VALUES;
   function inspect(key: string, item: unknown): unknown {
     if (--values < 0) throw new Error(refusal);
-    if (key === "content" && Array.isArray(item) && item.length > 1) {
+    if (
+      (key === "content" || key === "output") &&
+      Array.isArray(item) &&
+      item.length > 1
+    ) {
       const texts = (item as unknown[])
         .filter(textBlock)
         .map((block) => block.text);
@@ -157,7 +202,9 @@ function requestViews(wire: string) {
     }
     // Traverse parsed JSON only. A parse failure in an outer text fragment
     // must not swallow a budget failure from an inner document.
-    JSON.stringify(inner, inspect);
+    const canonical = JSON.stringify(inner, inspect);
+    if (canonical !== item && memberCount(item) !== memberCount(canonical))
+      throw new Error(refusal);
     encoded.set(item, inner);
     return item;
   }
@@ -226,6 +273,7 @@ async function screenRequest(
       protocol &&
       [
         "model",
+        "name",
         "type",
         "role",
         "id",
