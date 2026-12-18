@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ScanTiming } from "../../diagnostics.ts";
-import { screen, type ScreeningDecision } from "../../protection/screen.ts";
-import type { FixtureTrust } from "./findings.ts";
+import { decide, type ScreeningDecision } from "../../protection/screen.ts";
+import { render, type FixtureTrust } from "./findings.ts";
 import {
   MAX_INPUT_BYTES,
   startHelper,
@@ -87,8 +87,8 @@ function measure(chunks: readonly string[], limit: number) {
 async function verify(helper: HelperTransport) {
   const marked = `token = ${marker}\n`;
   return (
-    (await helper.scan(marked)) === "token = [REDACTED]\n" &&
-    (await helper.scan(control)) === control
+    render(marked, await helper.scan(marked)) === "token = [REDACTED]\n" &&
+    render(control, await helper.scan(control)) === control
   );
 }
 
@@ -212,7 +212,7 @@ export function createScanner(options: Options) {
     if (active) retire(helper!, "cancel");
   }
 
-  function dispatch() {
+  async function dispatch() {
     const current = helper;
     if (!current || !ready) return;
     while (queue[0] && queue[0].deadline <= now()) finish(queue[0], "expired");
@@ -225,16 +225,21 @@ export function createScanner(options: Options) {
     stopTimer = after(attemptMs, () => {
       if (request === queue[0]) interrupt(current);
     });
-    void screen(request.use, [request.input], (input) =>
-      current.scan(input, options.trust),
-    ).then((result) => {
+    let result: ScreeningDecision;
+    try {
+      const findings = await current.scan(request.input);
       if (current !== helper || request !== queue[0]) return;
-      stopTimer?.();
-      if (result.kind === "failed" || now() >= until) return interrupt(current);
-      if (request.deadline <= now()) finish(request, "expired");
-      else finish(request, result.kind, result);
-      dispatch();
-    });
+      // Revocation applies until settlement. Do not yield after reading trust.
+      const output = render(request.input, findings, options.trust);
+      result = decide(request.use, request.input, output);
+    } catch {
+      return interrupt(current);
+    }
+    stopTimer?.();
+    if (now() >= until) return interrupt(current);
+    if (request.deadline <= now()) finish(request, "expired");
+    else finish(request, result.kind, result);
+    void dispatch();
   }
 
   function start() {
@@ -261,7 +266,7 @@ export function createScanner(options: Options) {
         verifiedOnce = true;
         ready = true;
         delay = 100;
-        dispatch();
+        void dispatch();
       });
   }
 
@@ -277,7 +282,7 @@ export function createScanner(options: Options) {
     };
     reserved += request.bytes;
     queue.push(request);
-    if (queue.length === 1) dispatch();
+    if (queue.length === 1) void dispatch();
   }
 
   start();

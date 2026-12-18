@@ -35,10 +35,11 @@ func main() {
 	}
 }
 
-func newRedactor() (*redact.Redactor, error) {
+func newRedactor(matchLimit int) (*redact.Redactor, error) {
 	return redact.New(
 		redact.WithWorkers(2),
 		redact.WithRegexEngine(engine),
+		redact.WithMaxSpanMatches(matchLimit),
 	)
 }
 
@@ -46,7 +47,7 @@ func run(args []string, r io.Reader, w io.Writer) error {
 	if len(args) != 0 {
 		return errInvalidArgs
 	}
-	redactor, err := newRedactor()
+	redactor, err := newRedactor(maxSpans)
 	if err != nil {
 		return err
 	}

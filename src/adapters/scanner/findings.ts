@@ -1,4 +1,5 @@
 export type ByteSpan = readonly [number, number];
+export type Findings = { bytes: Buffer; spans: readonly ByteSpan[] };
 
 // Both the identity and the independently verified examples come from the
 // deployment. Resolve at delivery so revocation also covers pending scans.
@@ -9,8 +10,7 @@ export type FixtureTrust = {
 
 export function render(
   input: string,
-  bytes: Buffer,
-  spans: readonly ByteSpan[],
+  { bytes, spans }: Findings,
   trust?: FixtureTrust,
 ): string {
   if (!spans.length) return input;

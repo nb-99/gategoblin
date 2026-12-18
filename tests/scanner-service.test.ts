@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { Findings } from "../src/adapters/scanner/findings.ts";
 import { createScanner } from "../src/adapters/scanner/service.ts";
 import type { HelperTransport } from "../src/adapters/scanner/transport.ts";
 import type { ScanTiming } from "../src/diagnostics.ts";
@@ -6,13 +7,17 @@ import { syntheticMarkers } from "./screening-corpus.ts";
 
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+function findings(input: string, spans: Findings["spans"] = []): Findings {
+  return { bytes: Buffer.from(input), spans };
+}
+
 function rig(starts: ("missing" | "miss" | "false-positive" | "ok")[] = []) {
   let ms = 0;
   const timers = new Map<() => void, number>();
   const events: ScanTiming[] = [];
   const calls: {
     input: string;
-    reply: ReturnType<typeof Promise.withResolvers<string>>;
+    reply: ReturnType<typeof Promise.withResolvers<Findings>>;
   }[] = [];
   const launches: number[] = [];
   const exits: (() => void)[] = [];
@@ -37,13 +42,13 @@ function rig(starts: ("missing" | "miss" | "false-positive" | "ok")[] = []) {
         scan(input) {
           if (++count === 1)
             return Promise.resolve(
-              mode === "miss" ? input : "token = [REDACTED]\n",
+              findings(input, mode === "miss" ? [] : [[8, input.length - 1]]),
             );
           if (count === 2)
             return Promise.resolve(
-              mode === "false-positive" ? "[REDACTED]" : input,
+              findings(input, mode === "false-positive" ? [[0, 4]] : []),
             );
-          const reply = Promise.withResolvers<string>();
+          const reply = Promise.withResolvers<Findings>();
           calls.push({ input, reply });
           return reply.promise;
         },
@@ -80,7 +85,7 @@ function rig(starts: ("missing" | "miss" | "false-positive" | "ok")[] = []) {
     async complete(delta: number) {
       ms += delta;
       const call = calls.at(-1)!;
-      call.reply.resolve(call.input);
+      call.reply.resolve(findings(call.input));
       await settle();
     },
     [Symbol.asyncDispose]: () => scanner.close(),
@@ -118,7 +123,7 @@ test("one blocker spans both attempts, excluding recovery and time before arriva
   r.exits[0]!();
   await r.advance(50);
   const third = r.scan("third");
-  r.calls[0]!.reply.resolve("late");
+  r.calls[0]!.reply.resolve(findings("late"));
   await r.advance(50);
   await r.complete(30);
   await r.complete(2);
@@ -180,7 +185,7 @@ test("timeout permits a single retry, even with unavailable replacements", async
   r.calls[1]!.reply.reject(new Error(syntheticMarkers[0]));
   expect(await first).toEqual({ kind: "failed" });
   await r.advance(100);
-  r.calls[0]!.reply.resolve("late");
+  r.calls[0]!.reply.resolve(findings("late"));
   await r.complete(1);
   expect((await second).kind).toBe("clean");
   expect(r.calls.map((c) => c.input)).toEqual(["first", "first", "second"]);
@@ -203,7 +208,7 @@ test("expiry and cancellation end queued, recovering and active requests exactly
   await r.advance(100);
   const next = r.scan("next", { timeoutMs: 10 });
   await r.complete(11); // The reply runs before the overdue timer callback.
-  r.calls[0]!.reply.resolve("late");
+  r.calls[0]!.reply.resolve(findings("late"));
   expect(
     (await Promise.all([active, waiting, expired, next])).map((x) => x.kind),
   ).toEqual(["failed", "failed", "failed", "failed"]);
@@ -233,7 +238,7 @@ test("an active abort retires the helper, but preserves waiting callers", async 
   expect(await active).toEqual({ kind: "failed" });
   await r.advance(0);
   expect(r.launches).toEqual([0, 30]);
-  r.calls[0]!.reply.resolve("late");
+  r.calls[0]!.reply.resolve(findings("late"));
   await r.complete(2);
   expect((await waiting).kind).toBe("clean");
   expect(r.calls.map((c) => c.input)).toEqual(["active", "waiting"]);
@@ -255,7 +260,7 @@ test("a retry shares the original deadline and cannot deliver a late success", a
   const pending = r.scan("timed", { timeoutMs: 5110 });
   await r.advance(5110);
   expect(await pending).toEqual({ kind: "failed" });
-  for (const call of r.calls) call.reply.resolve("late");
+  for (const call of r.calls) call.reply.resolve(findings("late"));
   await r.advance(100);
   expect(r.events).toEqual([
     {
