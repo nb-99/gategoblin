@@ -14,6 +14,15 @@ setup: install
 install:
     pnpm install --frozen-lockfile --ignore-scripts
 
+# Stage and pack a host-specific test archive in a new directory.
+pack output:
+    mkdir -- {{quote(output)}}
+    mkdir -p -- {{quote(output)}}/package/bin
+    cp package.json LICENSE README.md {{quote(output)}}/package/
+    node_modules/.bin/tsc -p tsconfig.build.json --outDir {{quote(output)}}/package/dist
+    cp "$GATEGOBLIN_TEST_SCANNER" {{quote(output)}}/package/bin/gategoblin-scanner
+    npm pack --offline --ignore-scripts --pack-destination {{quote(output)}} {{quote(absolute_path(output))}}/package
+
 # Check additions from the Git index, including partially staged files.
 scan-staged:
     git diff --cached --text --no-ext-diff --no-textconv --no-color --no-renames --src-prefix=a/ --dst-prefix=b/ | betterleaks stdin --git-diff {{scan_flags}}

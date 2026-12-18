@@ -165,11 +165,10 @@ settings:
 importers:
 
   .:
-    dependencies:
+    devDependencies:
       '@opencode/plugin':
         specifier: 2.5.1
         version: 2.5.1(redis@6.4.0)(supports-color@7.2.0)
-    devDependencies:
       '@types/bun':
         specifier: 1.4.5
         version: 1.4.5

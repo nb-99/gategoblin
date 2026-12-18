@@ -2,7 +2,12 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 
-export function project(root: string, baseURL: string, result: string) {
+export function project(
+  root: string,
+  baseURL: string,
+  result: string,
+  plugin?: string,
+) {
   // V2 loads machine policy even with project discovery disabled.
   const managed =
     process.platform === "darwin"
@@ -33,6 +38,7 @@ export function project(root: string, baseURL: string, result: string) {
         "-opencode.provider.ollama",
         "-opencode.provider.lmstudio",
         "-opencode.provider.vllm",
+        ...(plugin ? [plugin] : []),
       ],
       policies: [
         { action: "provider.use", resource: "*", effect: "deny" },
@@ -86,9 +92,23 @@ type Api = (
   deadline?: AbortSignal,
 ) => Promise<unknown>;
 
+export async function createSession(api: Api) {
+  const created = await api("session", {
+    title: "Fixture",
+    model: { providerID: "fixture", id: "chat" },
+  });
+  if (
+    !record(created) ||
+    !record(created.data) ||
+    typeof created.data.id !== "string"
+  )
+    throw new Error("Session missing");
+  return `session/${created.data.id}`;
+}
+
 export async function withServer<T>(
   options: ReturnType<typeof project>,
-  run: (api: Api) => Promise<T>,
+  run: (api: Api, pid: number) => Promise<T>,
 ) {
   const host = process.env.OPENCODE_TEST_HOST;
   if (!host) throw new Error("Run the host tests in nix develop");
@@ -106,6 +126,7 @@ export async function withServer<T>(
   const signal = AbortSignal.timeout(20000);
   const kill = () => child.kill("SIGKILL");
   signal.addEventListener("abort", kill);
+  let result: T;
   try {
     let line = "";
     for await (const chunk of child.stdout) {
@@ -145,7 +166,7 @@ export async function withServer<T>(
       info.paths.tmp !== join(options.env.TMPDIR, "opencode")
     )
       throw new Error("Expected the private server and temporary directory");
-    return await run(api);
+    result = await run(api, child.pid);
   } finally {
     signal.removeEventListener("abort", kill);
     const fallback = setTimeout(kill, 3000);
@@ -157,4 +178,6 @@ export async function withServer<T>(
       clearTimeout(fallback);
     }
   }
+  if (child.exitCode !== 0) throw new Error("OpenCode did not stop cleanly");
+  return result;
 }
