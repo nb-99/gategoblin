@@ -28,7 +28,7 @@ export const helperP95Ms = { first: 500, routine: 5, long: 25 };
 
 export type Sample = { ms: number; peakBytes: number };
 
-function median(values: number[]) {
+export function median(values: number[]) {
   const sorted = values.toSorted((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
   return (sorted[middle]! + sorted[Math.floor((sorted.length - 1) / 2)]!) / 2;

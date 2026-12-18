@@ -22,3 +22,4 @@ and [template](../../.agents/skills/gategoblin-madr/template.md).
 | [0013](0013-betterleaks.md)    | superseded | Which runtime scanner should we use and how?   |
 | [0014](0014-lazy-re2.md)       | accepted   | Which engine should the persistent helper use? |
 | [0015](0015-scan-timing.md)    | accepted   | How do we measure delays behind other scans?   |
+| [0016](0016-finding-ranges.md) | accepted   | How do we preserve exact finding boundaries?   |

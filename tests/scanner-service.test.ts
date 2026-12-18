@@ -1,0 +1,297 @@
+import { expect, test } from "bun:test";
+import { createScanner } from "../src/adapters/scanner/service.ts";
+import type { HelperTransport } from "../src/adapters/scanner/transport.ts";
+import type { ScanTiming } from "../src/diagnostics.ts";
+import { syntheticMarkers } from "./screening-corpus.ts";
+
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function rig(starts: ("missing" | "miss" | "false-positive" | "ok")[] = []) {
+  let ms = 0;
+  const timers = new Map<() => void, number>();
+  const events: ScanTiming[] = [];
+  const calls: {
+    input: string;
+    reply: ReturnType<typeof Promise.withResolvers<string>>;
+  }[] = [];
+  const launches: number[] = [];
+  const exits: (() => void)[] = [];
+  const scanner = createScanner({
+    binary: "/test",
+    diagnostics: { record: (event) => events.push(event) },
+    clock: {
+      now: () => ms,
+      after(delay, callback) {
+        timers.set(callback, ms + delay);
+        return () => timers.delete(callback);
+      },
+    },
+    launch(): HelperTransport {
+      launches.push(ms);
+      const mode = starts.shift();
+      if (mode === "missing") throw new Error(syntheticMarkers[0]);
+      const exit = Promise.withResolvers<void>();
+      exits.push(exit.resolve);
+      let count = 0;
+      return {
+        scan(input) {
+          if (++count === 1)
+            return Promise.resolve(
+              mode === "miss" ? input : "token = [REDACTED]\n",
+            );
+          if (count === 2)
+            return Promise.resolve(
+              mode === "false-positive" ? "[REDACTED]" : input,
+            );
+          const reply = Promise.withResolvers<string>();
+          calls.push({ input, reply });
+          return reply.promise;
+        },
+        exited: exit.promise,
+        close() {
+          exit.resolve();
+          return exit.promise;
+        },
+      };
+    },
+  });
+  return {
+    scanner,
+    calls,
+    launches,
+    events,
+    exits,
+    timers,
+    scan: (input: string, options?: Parameters<typeof scanner.screen>[2]) =>
+      scanner.screen("content", [input], options),
+    async advance(delta: number) {
+      await settle();
+      const end = ms + delta;
+      while (timers.size) {
+        const [fire, at] = [...timers].sort((a, b) => a[1] - b[1])[0]!;
+        if (at > end) break;
+        timers.delete(fire);
+        ms = at;
+        fire();
+        await settle();
+      }
+      ms = end;
+    },
+    async complete(delta: number) {
+      ms += delta;
+      const call = calls.at(-1)!;
+      call.reply.resolve(call.input);
+      await settle();
+    },
+    [Symbol.asyncDispose]: () => scanner.close(),
+  };
+}
+
+for (const blockers of [1, 10]) {
+  test(`100 ms queue wait behind ${blockers} earlier request(s)`, async () => {
+    await using r = rig();
+    const before = Array.from({ length: blockers }, () => r.scan("first"));
+    await r.advance(40);
+    const short = r.scan("short");
+    for (let i = 0; i < blockers; i++) await r.complete(100 / blockers);
+    await r.complete(2);
+    expect(
+      (await Promise.all([...before, short])).every((x) => x.kind === "clean"),
+    ).toBe(true);
+    expect(r.events.at(-1)).toEqual({
+      outcome: "clean",
+      attempts: 1,
+      queueMs: 100,
+      largestBlockerMs: 100 / blockers,
+      scanMs: 2,
+      recoveryMs: 0,
+    });
+  });
+}
+
+test("one blocker spans both attempts, excluding recovery and time before arrival", async () => {
+  await using r = rig();
+  const first = r.scan("first");
+  await r.advance(20);
+  const second = r.scan("second");
+  await r.advance(10);
+  r.exits[0]!();
+  await r.advance(50);
+  const third = r.scan("third");
+  r.calls[0]!.reply.resolve("late");
+  await r.advance(50);
+  await r.complete(30);
+  await r.complete(2);
+  await r.complete(1);
+  await Promise.all([first, second, third]);
+  expect(r.calls.map((c) => c.input)).toEqual([
+    "first",
+    "first",
+    "second",
+    "third",
+  ]);
+  expect(r.events).toEqual([
+    {
+      outcome: "clean",
+      attempts: 2,
+      queueMs: 0,
+      largestBlockerMs: 0,
+      scanMs: 60,
+      recoveryMs: 100,
+    },
+    {
+      outcome: "clean",
+      attempts: 1,
+      queueMs: 40,
+      largestBlockerMs: 40,
+      scanMs: 2,
+      recoveryMs: 100,
+    },
+    {
+      outcome: "clean",
+      attempts: 1,
+      queueMs: 32,
+      largestBlockerMs: 30,
+      scanMs: 1,
+      recoveryMs: 50,
+    },
+  ]);
+});
+
+test("readiness requires both probes and a restored helper never replays failed content", async () => {
+  await using r = rig(["miss", "missing", "false-positive"]);
+  expect(await r.scan(syntheticMarkers[0])).toEqual({ kind: "failed" });
+  await r.advance(100);
+  expect(await r.scan("during outage")).toEqual({ kind: "failed" });
+  await r.advance(600);
+  const fresh = r.scan("fresh");
+  await r.complete(1);
+  expect((await fresh).kind).toBe("clean");
+  expect(r.launches).toEqual([0, 100, 300, 700]);
+  expect(r.calls.map((c) => c.input === "fresh")).toEqual([true]);
+  expect(r.events.map((e) => e.attempts)).toEqual([0, 0, 1]);
+});
+
+test("timeout permits a single retry, even with unavailable replacements", async () => {
+  await using r = rig(["ok", "missing", "miss"]);
+  const first = r.scan("first");
+  const second = r.scan("second");
+  await r.advance(5700);
+  r.calls[1]!.reply.reject(new Error(syntheticMarkers[0]));
+  expect(await first).toEqual({ kind: "failed" });
+  await r.advance(100);
+  r.calls[0]!.reply.resolve("late");
+  await r.complete(1);
+  expect((await second).kind).toBe("clean");
+  expect(r.calls.map((c) => c.input)).toEqual(["first", "first", "second"]);
+  expect(r.events.map((e) => [e.outcome, e.attempts, e.recoveryMs])).toEqual([
+    ["failed", 2, 700],
+    ["clean", 1, 800],
+  ]);
+});
+
+test("expiry and cancellation end queued, recovering and active requests exactly once", async () => {
+  await using r = rig();
+  const abort = new AbortController();
+  const active = r.scan("active", { timeoutMs: 120 });
+  const waiting = r.scan("waiting", { signal: abort.signal });
+  const expired = r.scan("queued", { timeoutMs: 25 });
+  await r.advance(15);
+  abort.abort();
+  await r.advance(15);
+  r.exits[0]!();
+  await r.advance(100);
+  const next = r.scan("next", { timeoutMs: 10 });
+  await r.complete(11); // The reply runs before the overdue timer callback.
+  r.calls[0]!.reply.resolve("late");
+  expect(
+    (await Promise.all([active, waiting, expired, next])).map((x) => x.kind),
+  ).toEqual(["failed", "failed", "failed", "failed"]);
+  expect(
+    r.events.map((e) => [
+      e.outcome,
+      e.attempts,
+      e.largestBlockerMs,
+      e.recoveryMs,
+    ]),
+  ).toEqual([
+    ["cancelled", 0, 15, 0],
+    ["expired", 0, 25, 0],
+    ["expired", 1, 0, 90],
+    ["expired", 1, 0, 0],
+  ]);
+  expect(r.calls.map((c) => c.input)).toEqual(["active", "next"]);
+});
+
+test("an active abort retires the helper, but preserves waiting callers", async () => {
+  await using r = rig();
+  const abort = new AbortController();
+  const active = r.scan("active", { signal: abort.signal });
+  const waiting = r.scan("waiting");
+  await r.advance(30);
+  abort.abort();
+  expect(await active).toEqual({ kind: "failed" });
+  await r.advance(0);
+  expect(r.launches).toEqual([0, 30]);
+  r.calls[0]!.reply.resolve("late");
+  await r.complete(2);
+  expect((await waiting).kind).toBe("clean");
+  expect(r.calls.map((c) => c.input)).toEqual(["active", "waiting"]);
+  expect(
+    r.events.map((t) => [
+      t.outcome,
+      t.attempts,
+      t.largestBlockerMs,
+      t.recoveryMs,
+    ]),
+  ).toEqual([
+    ["cancelled", 1, 0, 0],
+    ["clean", 1, 30, 0],
+  ]);
+});
+
+test("a retry shares the original deadline and cannot deliver a late success", async () => {
+  await using r = rig();
+  const pending = r.scan("timed", { timeoutMs: 5110 });
+  await r.advance(5110);
+  expect(await pending).toEqual({ kind: "failed" });
+  for (const call of r.calls) call.reply.resolve("late");
+  await r.advance(100);
+  expect(r.events).toEqual([
+    {
+      outcome: "expired",
+      attempts: 2,
+      queueMs: 0,
+      scanMs: 5010,
+      recoveryMs: 100,
+      largestBlockerMs: 0,
+    },
+  ]);
+});
+
+test("overload checks the count and UTF-8 budgets before joining, including split pairs", async () => {
+  await using r = rig();
+  const noJoin = Object.assign(["!"], {
+    join() {
+      throw new Error("joined rejected input");
+    },
+  });
+  const full = ["a".repeat(8 * 1024 * 1024 - 4), "\ud83d", "", "\udd11"];
+  const abort = new AbortController();
+  const batch = Array.from({ length: 4 }, () =>
+    r.scanner.screen("content", full, { signal: abort.signal }),
+  );
+  expect(await r.scanner.screen("content", noJoin)).toEqual({ kind: "failed" });
+  abort.abort();
+  await Promise.all(batch);
+  expect(r.events.filter((t) => t.outcome === "cancelled")).toHaveLength(4);
+  expect(await r.scan("\ud800")).toEqual({ kind: "failed" });
+  const pending = Array.from({ length: 32 }, () => r.scan("ok"));
+  expect(await r.scanner.screen("content", noJoin)).toEqual({ kind: "failed" });
+  await r.scanner.close();
+  await Promise.all(pending);
+  await r.advance(10000);
+  expect(r.events.filter((t) => t.outcome === "closed")).toHaveLength(32);
+  expect(r.events.filter((t) => t.outcome === "overloaded")).toHaveLength(2);
+  expect(r.timers.size).toBe(0);
+});
