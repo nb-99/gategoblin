@@ -6,9 +6,11 @@ GateGoblin is an experimental OpenCode server plugin. The development build
 screens prompts and [inline text attachments](CONTRIBUTING.md#prompt-admission)
 submitted through `session.prompt`. It blocks other attachments there.
 It also checks [direct local tool calls](CONTRIBUTING.md#tool-execution-and-results)
-before execution and screens terminal text results and errors. Slash commands
-such as `/goal`, Code Mode, live tool progress and final model requests remain
-unprotected. OpenCode can resend the original arguments of a blocked call.
+before execution and screens terminal text results and errors. Tool execution
+requires `"-opencode.tool.input.repair"` in the OpenCode `plugins` list.
+Slash commands such as `/goal`, Code Mode, live tool progress and final model
+requests remain unprotected. OpenCode can resend the original arguments of a
+blocked call.
 There is no release yet.
 
 ## Two planned jobs for one goblin

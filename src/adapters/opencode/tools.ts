@@ -17,6 +17,61 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// Effect can silently strip excess keys when decoding JSON Schema. Check
+// the bounded snapshot against explicit property and item declarations.
+// Leave required fields and value constraints to the host.
+const jsonKeywords = new Set([
+  "$schema",
+  "title",
+  "description",
+  "type",
+  "properties",
+  "required",
+  "additionalProperties",
+  "items",
+  "enum",
+  "minimum",
+  "maximum",
+  "minLength",
+  "maxLength",
+  "pattern",
+]);
+
+function preservesJson(schema: unknown, value: unknown): boolean {
+  if (
+    !record(schema) ||
+    Object.keys(schema).some((key) => !jsonKeywords.has(key))
+  )
+    return false;
+  if (record(value)) {
+    const properties = schema.properties;
+    if (
+      schema.type !== "object" ||
+      (schema.additionalProperties !== undefined &&
+        typeof schema.additionalProperties !== "boolean")
+    )
+      return false;
+    return Object.keys(value).every(
+      (key) =>
+        key !== "__proto__" &&
+        record(properties) &&
+        Object.hasOwn(properties, key) &&
+        preservesJson(properties[key], value[key]),
+    );
+  }
+  if (Array.isArray(value))
+    return (
+      schema.type === "array" &&
+      record(schema.items) &&
+      value.every((item: unknown) => preservesJson(schema.items, item))
+    );
+  if (value === null) return schema.type === "null";
+  return (
+    schema.type === typeof value ||
+    (schema.type === "integer" && Number.isInteger(value))
+  );
+}
+
 // OpenCode 2.5.0 decodes after execute.before. Standard Schema validators and
 // Effect codecs can construct new arguments. Permit declarative JSON Schema
 // and the flat, validation-only Effect structs used by read, write and edit.
@@ -27,7 +82,7 @@ function supportedSchema(schema: unknown, input: unknown) {
     "~standard" in schema
   )
     return false;
-  if (!("ast" in schema)) return record(schema) && schema.type === "object";
+  if (!("ast" in schema)) return preservesJson(schema, input);
   const ast: unknown = schema.ast;
   if (
     !record(ast) ||
@@ -59,7 +114,9 @@ function supportedSchema(schema: unknown, input: unknown) {
       return false;
     names.add(field.name);
   }
-  return Object.keys(input).every((key) => names.has(key));
+  return Object.keys(input).every(
+    (key) => key !== "__proto__" && names.has(key),
+  );
 }
 
 function remainingBytes(blocks: readonly string[]) {
@@ -134,19 +191,25 @@ function screenedError(message: string, prototype: object | null) {
 export async function registerToolScreening(
   tool: Plugin.Context["tool"],
   scanner: Scanner,
+  repairDisabled: () => Promise<boolean>,
 ) {
   await tool.hook("execute.before", async (event) => {
     const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
-    if (
-      event.codemode ||
-      event.info?.name !== event.tool ||
-      !supportedSchema(event.info.input, event.input)
-    )
-      throw new Error("GateGoblin cannot verify this tool's input schema.");
     const input = jsonSnapshot(event.input);
     if (!input)
       throw new Error(
         `Use plain JSON with at most ${MAX_JSON_VALUES} values and ${MAX_FIELDS - 1} distinct nonempty keys and strings. Limit the combined JSON and decoded text to 8 MiB.`,
+      );
+    if (
+      event.codemode ||
+      event.info?.name !== event.tool ||
+      !supportedSchema(event.info.input, input.value)
+    )
+      throw new Error("GateGoblin cannot verify this tool's input schema.");
+    // The built-in repair hook runs first and can remove a dry-run flag.
+    if (!(await repairDisabled().catch(() => false)))
+      throw new Error(
+        "GateGoblin requires disabling opencode.tool.input.repair before tool execution.",
       );
     const checked = await scanner.screenArguments(input.fields, {
       timeoutMs: deadline - performance.now(),
