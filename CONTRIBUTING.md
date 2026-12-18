@@ -301,6 +301,12 @@ separately. It also replays a minimized fast-check failure locally using the
 seed and path from the screened report. Run it with
 `nix develop --offline -c bun test tests/host/tools.test.ts`.
 
+OpenCode [decodes arguments](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/tool/runtime.ts#L88-L97)
+after the before hook. Use an object JSON Schema or a flat Effect struct
+with string, boolean or number fields and no transformations. GateGoblin
+rejects Standard Schema validators, unverified Effect codecs, renamed tools
+and missing definitions. Recheck the Effect schema representation on upgrades.
+
 Before execution, GateGoblin checks a snapshot of the JSON arguments and
 their decoded keys and strings. A finding or failure blocks the call. The
 tool never receives a redacted substitute. OpenCode already records the
@@ -312,7 +318,7 @@ newlines. A split marker can become one redacted block. Inconsistent findings,
 file results and failed scans produce a withholding notice. GateGoblin checks
 metadata and structured output in the same batch to catch repeated values.
 It keeps those fields only when the whole batch is clean. For errors, it
-returns only the screened message.
+checks the message and metadata together and returns only the screened message.
 
 Each hook allows 15 seconds, 97 fields and 8 MiB including newline separators.
 Multiple blocks count individually and again as one concatenated field. JSON

@@ -13,6 +13,55 @@ type Scanner = Pick<
   "screenFields" | "screenArguments"
 >;
 
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// OpenCode 2.5.0 decodes after execute.before. Standard Schema validators and
+// Effect codecs can construct new arguments. Permit declarative JSON Schema
+// and the flat, validation-only Effect structs used by read, write and edit.
+function supportedSchema(schema: unknown, input: unknown) {
+  if (
+    !record(input) ||
+    (!record(schema) && typeof schema !== "function") ||
+    "~standard" in schema
+  )
+    return false;
+  if (!("ast" in schema)) return record(schema) && schema.type === "object";
+  const ast: unknown = schema.ast;
+  if (
+    !record(ast) ||
+    ast._tag !== "Objects" ||
+    ast.encoding !== undefined ||
+    ast.checks !== undefined ||
+    ast.context !== undefined ||
+    !Array.isArray(ast.indexSignatures) ||
+    ast.indexSignatures.length ||
+    !Array.isArray(ast.propertySignatures)
+  )
+    return false;
+  const names = new Set<string>();
+  for (const field of ast.propertySignatures as unknown[]) {
+    if (!record(field) || typeof field.name !== "string" || !record(field.type))
+      return false;
+    const type = field.type;
+    if (
+      type.encoding !== undefined ||
+      (type._tag !== "String" &&
+        type._tag !== "Boolean" &&
+        type._tag !== "Number")
+    )
+      return false;
+    if (
+      type.context !== undefined &&
+      (!record(type.context) || type.context.constructorDefault !== undefined)
+    )
+      return false;
+    names.add(field.name);
+  }
+  return Object.keys(input).every((key) => names.has(key));
+}
+
 function remainingBytes(blocks: readonly string[]) {
   let remaining = MAX_INPUT_BYTES;
   for (const text of blocks) {
@@ -61,6 +110,12 @@ export async function registerToolScreening(
 ) {
   await tool.hook("execute.before", async (event) => {
     const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
+    if (
+      event.codemode ||
+      event.info?.name !== event.tool ||
+      !supportedSchema(event.info.input, event.input)
+    )
+      throw new Error("GateGoblin cannot verify this tool's input schema.");
     const input = jsonSnapshot(event.input);
     if (!input)
       throw new Error(
@@ -84,12 +139,19 @@ export async function registerToolScreening(
     // Replace the entire error. The host normalizes a plain Error to Tool.Error.
     if (event.status === "error") {
       const failure: { error: Error } = event;
-      const original = failure.error;
+      const original = event.error;
       failure.error = new Error(withheld);
       if (typeof original?.message !== "string") return;
-      const result = await scanner.screenFields([original.message], {
-        timeoutMs: deadline - performance.now(),
-      });
+      const texts = [original.message];
+      const remaining = remainingBytes(texts);
+      if (remaining < 0) return;
+      const related =
+        original.metadata === undefined
+          ? []
+          : jsonSnapshot({ metadata: original.metadata }, remaining - 1)
+              ?.fields;
+      if (!related) return;
+      const result = await screenBlocks(scanner, texts, related, deadline);
       if (result.kind !== "failed") failure.error = new Error(result.fields[0]);
       return;
     }

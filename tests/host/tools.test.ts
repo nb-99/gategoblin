@@ -76,6 +76,7 @@ type Case = {
   provider?: string;
   error?: boolean;
   blocked?: boolean;
+  output?: string;
 };
 
 const [auth, unsafe] = syntheticMarkers;
@@ -88,7 +89,11 @@ function checkDelivery(value: unknown, sample: Case) {
   if (sample.absent) expect(json.includes(sample.absent)).toBeFalse();
 }
 
-async function verifyTools(cases: Case[], fault = false) {
+async function verifyTools(
+  cases: Case[],
+  mode: "direct" | "structured" | "fault" | "transform" = "direct",
+) {
+  const fault = mode === "fault";
   using temp = mkdtempDisposableSync(join(tmpdir(), "tools-"));
   const root = realpathSync(temp.path);
   const plugin = install(root);
@@ -126,6 +131,7 @@ async function verifyTools(cases: Case[], fault = false) {
     );
   }
   const calls: unknown[] = [];
+  const observed: unknown[] = [];
   const requests: unknown[] = [];
   let index = 0;
   const fixture = Bun.serve({
@@ -134,6 +140,10 @@ async function verifyTools(cases: Case[], fault = false) {
     error: () => new Response(null, { status: 400 }),
     async fetch(request) {
       const sample = cases[index]!;
+      if (new URL(request.url).pathname === "/lookup/observed") {
+        observed.push(await request.json());
+        return new Response(null, { status: 204 });
+      }
       if (new URL(request.url).pathname === "/lookup") {
         calls.push(await request.json());
         if (request.headers.get("authorization") !== `Bearer ${auth}`)
@@ -158,8 +168,14 @@ async function verifyTools(cases: Case[], fault = false) {
   });
   try {
     const url = `http://127.0.0.1:${fixture.port}`;
-    const options = project(root, `${url}/v1`, "sample", tool, plugin);
+    const options = project(
+      root,
+      `${url}/v1`,
+      "sample",
+      ...(mode === "structured" ? [plugin, tool] : [tool, plugin]),
+    );
     Object.assign(options.env, {
+      FIXTURE_MODE: mode,
       FIXTURE_ENDPOINT: `${url}/lookup`,
       FIXTURE_AUTH: auth,
     });
@@ -183,6 +199,16 @@ async function verifyTools(cases: Case[], fault = false) {
                 JSON.stringify({ recordId: sample.recordId }),
             ).toBeTrue();
           checkDelivery(event, sample);
+          if (mode === "structured") {
+            expect(observed.length).toBe(index + 1);
+            const expectedOutput = sample.output
+              ? { output: { detail: sample.output } }
+              : {};
+            expect(
+              JSON.stringify(observed[index]) ===
+                JSON.stringify(expectedOutput),
+            ).toBeTrue();
+          }
           if (sample.recordId === "available")
             expect(
               record(event) &&
@@ -247,12 +273,12 @@ async function verifyTools(cases: Case[], fault = false) {
   }
 }
 
+// Quoting in the JSON representation hides this contextual match.
+const contextual = createHash("sha256")
+  .update("example-16")
+  .digest("base64url")
+  .slice(0, 24);
 test("installed tool screening protects execution, client events, history and reuse", async () => {
-  // Quoting in the JSON representation hides this contextual match.
-  const contextual = createHash("sha256")
-    .update("example-16")
-    .digest("base64url")
-    .slice(0, 24);
   await verifyTools([
     {
       recordId: "glpat-example",
@@ -274,6 +300,13 @@ test("installed tool screening protects execution, client events, history and re
       absent: contextual,
     },
     { recordId: "missing", text: "Record not found", error: true },
+    {
+      recordId: "error-repeat",
+      response: `echo: ${contextual}`,
+      text: "echo: [REDACTED]",
+      absent: contextual,
+      error: true,
+    },
     { recordId: "oversized", text: withheld },
     ...[unsafe, syntheticMarkers[2], `token = "${contextual}"`].map(
       (recordId) => ({
@@ -298,6 +331,41 @@ test("malformed scanner replies block execution or withhold terminal results and
       { recordId: "result", response: auth, text: withheld },
       { recordId: "failure", response: auth, text: withheld, error: true },
     ],
-    true,
+    "fault",
+  );
+}, 60000);
+
+test("a transforming schema cannot assemble a flagged ID after screening", async () => {
+  await verifyTools(
+    [
+      {
+        recordId: unsafe.slice(0, 2) + " " + unsafe.slice(2),
+        blocked: true,
+        error: true,
+        text: "GateGoblin cannot verify this tool's input schema.",
+      },
+    ],
+    "transform",
+  );
+}, 60000);
+
+test("schema-backed tool output is retained only when the entire result is clean", async () => {
+  await verifyTools(
+    [
+      { recordId: "clean", text: "Available", output: "ready" },
+      { recordId: "marked-output", text: "Completed" },
+      {
+        recordId: "implicit",
+        response: "Output only",
+        text: '{"detail":"[REDACTED]"}',
+      },
+      {
+        recordId: "repeat",
+        response: `echo: ${contextual}`,
+        text: "echo: [REDACTED]",
+        absent: contextual,
+      },
+    ],
+    "structured",
   );
 }, 60000);
