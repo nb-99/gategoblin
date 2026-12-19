@@ -89,15 +89,15 @@ function assistantText(message: object): ReplyPart[] {
 // Check both the visible reply and the sequence including reasoning summaries.
 // Only the visible reply supports splitting a replacement across live items.
 function assistantRuns(
-  messages: unknown,
+  messages: readonly unknown[],
   onReply: (run: ReplyPart[]) => void,
   onSummary: (parts: TextPart[]) => void,
 ) {
-  if (!Array.isArray(messages)) return;
   let reply: ReplyPart[] = [];
   let combined: TextPart[] = [];
   let messagesWithText = 0;
   function finish() {
+    if (!combined.length) return;
     if (messagesWithText > 1) onReply(reply);
     if (combined.length > reply.length && combined.length > 1)
       onSummary(combined);
@@ -105,7 +105,7 @@ function assistantRuns(
     combined = [];
     messagesWithText = 0;
   }
-  for (const message of messages as unknown[]) {
+  for (const message of messages) {
     if (!message || typeof message !== "object") {
       finish();
       continue;
@@ -230,28 +230,24 @@ function requestViews(wire: string) {
   function inspect(this: unknown, key: string, item: unknown): unknown {
     if (--values < 0) throw new Error(refusal);
     if (typeof item === "number") numbers.add(item);
-    if (key === "input" || key === "messages") {
+    // A transcript in tool history can be a bare array or use a custom key.
+    if (Array.isArray(item) && item.length > 1) {
       assistantRuns(
         item,
         (run) => {
           // Only the outer request has live message parts to edit. Nested
           // transcripts must agree with their independently edited fields.
-          if (this === value) {
+          if (this === value && (key === "input" || key === "messages")) {
             runs.push(run);
             joined.push(run.map((part) => part.text).join(""));
           } else group(run);
         },
         group,
       );
-    }
-    if (
-      (key === "content" || key === "output" || key === "summary") &&
-      Array.isArray(item) &&
-      item.length > 1
-    ) {
-      group(
-        (item as unknown[]).filter(textBlock).map(({ text }) => ({ text })),
-      );
+      if (key === "content" || key === "output" || key === "summary")
+        group(
+          (item as unknown[]).filter(textBlock).map(({ text }) => ({ text })),
+        );
     }
     decode(key);
     if (typeof item === "string") decode(item);
