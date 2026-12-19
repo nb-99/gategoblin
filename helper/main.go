@@ -16,6 +16,10 @@ import (
 const (
 	maxFrameBytes = 8 << 20
 	maxSpans      = 65536
+	// A batch carries a table of field lengths before the LF-joined input.
+	batchFlag     = 1 << 31
+	maxFields     = 4096
+	rejectedBatch = 0xffffffff
 )
 
 var (
@@ -27,6 +31,7 @@ var (
 	errInvalidUTF8     = errors.New("invalid utf-8")
 	errTooManySpans    = errors.New("span count exceeds limit")
 	errInvalidSpan     = errors.New("invalid span")
+	errInvalidBatch    = errors.New("invalid batch")
 )
 
 func main() {
@@ -51,7 +56,7 @@ func run(args []string, r io.Reader, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.WriteString(w, "gategoblin/1 betterleaks/"+betterleaksVersion+" "+engine.Version()+" lazy\n"); err != nil {
+	if _, err := io.WriteString(w, "gategoblin/2 betterleaks/"+betterleaksVersion+" "+engine.Version()+" lazy\n"); err != nil {
 		return err
 	}
 	return serve(redactor, r, w)
@@ -74,9 +79,21 @@ func serve(redactor *redact.Redactor, r io.Reader, w io.Writer) error {
 		if id == 0 {
 			return errInvalidID
 		}
-		length := binary.BigEndian.Uint32(reqHeader[4:8])
+		encoded := binary.BigEndian.Uint32(reqHeader[4:8])
+		length := encoded &^ batchFlag
 		if length > maxFrameBytes {
 			return errFrameTooLarge
+		}
+		var sizes []uint32
+		if encoded&batchFlag != 0 {
+			var count uint32
+			if err := binary.Read(in, binary.BigEndian, &count); err != nil || count < 2 || count > maxFields {
+				return errInvalidBatch
+			}
+			sizes = make([]uint32, count)
+			if err := binary.Read(in, binary.BigEndian, sizes); err != nil {
+				return err
+			}
 		}
 
 		var input string
@@ -91,11 +108,17 @@ func serve(redactor *redact.Redactor, r io.Reader, w io.Writer) error {
 			input = string(payload)
 		}
 
-		spans, err := redactor.Spans(input)
+		spans, ok, err := scanFields(redactor, input, sizes)
 		if err != nil {
 			return err
 		}
-		if err := writeResponse(out, id, length, spans); err != nil {
+		if !ok {
+			// Inconsistent detection is a refusal, not a broken helper.
+			err = binary.Write(out, binary.BigEndian, [3]uint32{id, encoded, rejectedBatch})
+		} else {
+			err = writeResponse(out, id, encoded, spans)
+		}
+		if err != nil {
 			return err
 		}
 		if err := out.Flush(); err != nil {
@@ -104,11 +127,59 @@ func serve(redactor *redact.Redactor, r io.Reader, w io.Writer) error {
 	}
 }
 
+// Every standalone finding must survive at its exact offset in the combined
+// scan. Only then can the caller rely on its literal repeats and apply trust.
+func scanFields(r *redact.Redactor, input string, sizes []uint32) ([]scan.Span, bool, error) {
+	if len(sizes) == 0 {
+		spans, err := r.Spans(input)
+		return spans, true, err
+	}
+	var individual []scan.Span
+	overflow := false
+	start := 0
+	for i, size := range sizes {
+		end := start + int(size)
+		if i+1 == len(sizes) {
+			if end != len(input) {
+				return nil, false, errInvalidBatch
+			}
+		} else if end >= len(input) || input[end] != '\n' {
+			return nil, false, errInvalidBatch
+		}
+		if size > 0 {
+			spans, err := r.Spans(input[start:end])
+			if err != nil {
+				return nil, false, err
+			}
+			if len(individual)+len(spans) > maxSpans {
+				overflow = true
+			} else if !overflow {
+				for _, span := range spans {
+					span.Start += start
+					span.End += start
+					individual = append(individual, span)
+				}
+			}
+		}
+		start = end + 1
+	}
+	if overflow {
+		return nil, false, nil
+	}
+	combined, err := r.Spans(input)
+	for _, span := range combined {
+		if len(individual) > 0 && individual[0].Start == span.Start && individual[0].End == span.End {
+			individual = individual[1:]
+		}
+	}
+	return combined, len(individual) == 0, err
+}
+
 func writeResponse(w io.Writer, id, origLen uint32, spans []scan.Span) error {
 	if len(spans) > maxSpans {
 		return errTooManySpans
 	}
-	limit := int(origLen)
+	limit := int(origLen &^ batchFlag)
 	prevEnd := 0
 	for _, span := range spans {
 		if span.Start < prevEnd || span.End <= span.Start || span.End > limit {

@@ -20,9 +20,10 @@ test("an incompatible helper cannot return a clean decision", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "scanner-"));
   for (const greeting of [
     "",
-    "gategoblin/1 betterleaks/2.0.2 re2 lazy\n",
-    "gategoblin/1 betterleaks/2.0.3 stdlib lazy\n",
-    "gategoblin/1 betterleaks/2.0.3 re2 precompiled\n",
+    "gategoblin/1 betterleaks/2.0.3 re2 lazy\n",
+    "gategoblin/2 betterleaks/2.0.2 re2 lazy\n",
+    "gategoblin/2 betterleaks/2.0.3 stdlib lazy\n",
+    "gategoblin/2 betterleaks/2.0.3 re2 precompiled\n",
   ]) {
     const helper = fixture(
       root.path,
@@ -42,6 +43,26 @@ function frame(...fields: number[]) {
   fields.forEach((value, i) => bytes.writeUInt32BE(value, i * 4));
   return bytes;
 }
+
+test("a rejected batch leaves the helper usable, but a scalar reply cannot verify a batch", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "scanner-"));
+  const helper = fixture(
+    root.path,
+    `
+    if (id === 1) clean.writeUInt32BE(0xffffffff, 8);
+    if (id === 3) clean.writeUInt32BE(length, 4);
+    await Bun.write(Bun.stdout, clean);
+  `,
+  );
+  try {
+    expect((await helper.scan("é\nx", [2, 1])).batch).toBe("rejected");
+    expect((await helper.scan("next")).spans).toEqual([]);
+    await rejected(helper.scan("é\nx", [2, 1]), /^Invalid response header$/);
+    await helper.exited;
+  } finally {
+    await helper.close();
+  }
+});
 
 async function rejected(result: Promise<unknown>, message: RegExp) {
   const error: unknown = await result.then(
@@ -169,7 +190,7 @@ test("extra output before flush invalidates an already parsed reply", async () =
   const stdout = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(
-        Buffer.from("gategoblin/1 betterleaks/2.0.3 re2 lazy\n"),
+        Buffer.from("gategoblin/2 betterleaks/2.0.3 re2 lazy\n"),
       );
       controller.enqueue(frame(1, 2, 0));
       controller.enqueue(frame(1));
