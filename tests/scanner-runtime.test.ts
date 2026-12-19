@@ -875,7 +875,7 @@ test("tool snapshots preserve nested JSON and distinguish literal escapes from l
 test("tool snapshots bound repeated values, distinct fields and serialized bytes", () => {
   expect(jsonSnapshot(Array(65_536).fill(0))).toBeUndefined();
   expect(jsonSnapshot({ when: new Date() })).toBeUndefined();
-  const ids = Array.from({ length: 511 }, (_, i) => `id-${i}`);
+  const ids = Array.from({ length: 1023 }, (_, i) => `id-${i}`);
   expect(jsonSnapshot([...ids, "", ids[0]])).toBeDefined();
   expect(jsonSnapshot([...ids, "extra"])).toBeUndefined();
   // The quoted value consumes four bytes; LF and decoded text consume three.
@@ -913,6 +913,9 @@ test("tool snapshots refuse dynamic properties and iterators without invoking th
     Object.defineProperty({}, "path", getter),
   ]) {
     expect(jsonSnapshot({ value }) === undefined).toBeTrue();
+    expect(
+      jsonSnapshot({ value }, 1024, 100, undefined, "terminal"),
+    ).toBeUndefined();
   }
   expect(reads).toBe(0);
 });
@@ -1016,20 +1019,16 @@ test("oversized tool snapshots report one field-limit rejection without scanning
   try {
     await registerToolScreening(tool as Tool, scanner);
     const before = hooks.get("execute.before")!;
-    const input = Array.from({ length: 510 }, (_, i) => `item${i}`);
+    const input = Array.from({ length: 1022 }, (_, i) => `item${i}`);
     await before({ tool: "lookup", input });
     const refusal = await before({
       tool: "lookup",
       input: [...input, "extra"],
     }).catch((error: unknown) => error);
     expect(
-      refusal instanceof Error && refusal.message.includes("510 distinct"),
+      refusal instanceof Error && refusal.message.includes("1022 distinct"),
     ).toBeTrue();
-    const output = Array.from({ length: 100 }, (_, i) => ({
-      path: `record-${i}.txt`,
-      text: `number ${i}`,
-      matches: Array.from({ length: 4 }, (_, j) => `item${i * 4 + j}`),
-    }));
+    const output = input; // One extra field for the output key.
     const event = {
       status: "completed",
       result: { content: "Found 100 matches", output },
@@ -1037,7 +1036,7 @@ test("oversized tool snapshots report one field-limit rejection without scanning
     await hooks.get("execute.after")!(event);
     expect(event.result.content).toContain("GateGoblin withheld");
     expect(diagnostics.snapshot()).toMatchObject([
-      { outcome: "clean", attempts: 1, fieldsScanned: 512 },
+      { outcome: "clean", attempts: 1, fieldsScanned: 1024 },
       { outcome: "field-limit", attempts: 0, fieldsScanned: 0 },
       { outcome: "field-limit", attempts: 0, fieldsScanned: 0 },
     ]);
@@ -1080,7 +1079,7 @@ test("a full tool batch screens the last field and reports the actual work", asy
   const diagnostics = createDiagnostics();
   const scanner = createScanner({ binary, diagnostics });
   try {
-    const values = Array.from({ length: 510 }, (_, i) => `path-${i}.txt`);
+    const values = Array.from({ length: 1022 }, (_, i) => `path-${i}.txt`);
     const input = jsonSnapshot([...values, fixture])!;
     expect((await scanner.screenArguments(input.fields)).kind).toBe("withheld");
     const result = await screenBlocks(
@@ -1096,11 +1095,11 @@ test("a full tool batch screens the last field and reports the actual work", asy
     await scanner.screenFields(["single"]);
     await scanner.screen("content", ["one", " delivery"]);
     expect(diagnostics.snapshot().map((r) => r.fieldsScanned)).toEqual([
-      512, 512, 0, 1, 1,
+      1024, 1024, 0, 1, 1,
     ]);
     expect(diagnostics.summary()).toMatchObject({
-      totalFieldsScanned: 1026,
-      maxFieldsScanned: 512,
+      totalFieldsScanned: 2050,
+      maxFieldsScanned: 1024,
       fieldLimitRejections: 1,
     });
   } finally {

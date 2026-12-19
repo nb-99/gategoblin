@@ -144,7 +144,7 @@ export default {
             };
           if (text === "Too many blocks")
             return {
-              content: Array.from({ length: 512 }, () => ({
+              content: Array.from({ length: 1024 }, () => ({
                 type: "text" as const,
                 text: "Excess block",
               })),
@@ -168,8 +168,12 @@ export default {
               content: text,
               metadata: { command: `token = "${text.slice(6)}"` },
             };
-          if (text === "Available")
-            return { content: text, metadata: { count: 1 } };
+          if (text === "Available") {
+            const metadata = { count: 1, [Symbol("trace")]: auth };
+            Object.setPrototypeOf(metadata, null);
+            Object.defineProperty(metadata, "internal", { value: auth });
+            return { content: text, metadata };
+          }
           const split = text.includes(auth)
             ? text.indexOf(auth) + 2
             : text.indexOf(" ") + 1;
