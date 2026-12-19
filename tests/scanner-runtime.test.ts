@@ -1199,6 +1199,72 @@ test("styled bodies retain their neighbors without joining the end of a log to i
   }
 });
 
+test("highlighted matches preserve a large log and unrelated styled attachments", async () => {
+  const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
+  const log =
+    `CI_JOB: release package\nArtifact checksum: ${createHash("sha256").update("build").digest("hex")}\n` +
+    "build: project ready; elapsed: 00:00:03\n".repeat(80_000);
+  const hits = Array.from(
+    { length: 44 },
+    (_, i) =>
+      "\x1b[31mghp_\x1b[m" +
+      createHash("sha256").update(`flag-${i}`).digest("hex").slice(0, 36) +
+      "\n",
+  );
+  const uri = (text: string) =>
+    `data:text/plain;base64,${Buffer.from(text).toString("base64")}`;
+  try {
+    for (const [count, same] of [
+      [12, true],
+      [12, false],
+      [44, false],
+    ] as const) {
+      const matches = {
+        uri: uri(hits.slice(0, count).join("") + (same ? log : "")),
+      };
+      const clean = uri("\x1b[32mOK\x1b[m\n" + (same ? "" : log));
+      const other = { uri: clean };
+      await screenPrompt(
+        { prompt: { text: "Check the build", files: [matches, other] } },
+        scanner,
+      );
+      expect(
+        matches.uri === uri("[REDACTED]\n".repeat(count) + (same ? log : "")),
+      ).toBeTrue();
+      expect(other.uri === clean).toBeTrue();
+    }
+    // Raw-only hits must not consume the budget on a large sibling and
+    // cause a later, smaller log to be withheld.
+    const markers = hits.map(
+      (_, i) =>
+        "AIK_" +
+        "CI_" +
+        createHash("sha256").update(`r-${i}`).digest("hex").slice(0, 24),
+    );
+    const boundary = markers.map((value) => `${value}\x1b[mx\n`).join("");
+    const large = uri("\x1b[32mOK\x1b[m\n" + log);
+    const small = uri("\x1b[32mOK\x1b[m\n" + log.slice(0, 50_000));
+    const files = [uri(boundary), large, small].map((uri) => ({ uri }));
+    await screenPrompt({ prompt: { text: "Check the build", files } }, scanner);
+    expect(files[0]!.uri === uri("[REDACTED]")).toBeTrue();
+    expect(files[1]!.uri === large).toBeTrue();
+    expect(files[2]!.uri === small).toBeTrue();
+    const repeat = { uri: uri(log + `xAIK_\x1b[m${markers[0]!.slice(4)}`) };
+    await screenPrompt(
+      {
+        prompt: {
+          text: "Check the build",
+          files: [{ uri: uri(boundary) }, repeat],
+        },
+      },
+      scanner,
+    );
+    expect(repeat.uri === uri("[REDACTED]")).toBeTrue();
+  } finally {
+    await scanner.close();
+  }
+});
+
 test("fields preserve Unicode boundaries and redact contextual repeats across files", async () => {
   const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
   const value = createHash("sha256")

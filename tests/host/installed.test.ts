@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   mkdtempDisposableSync,
   readFileSync,
@@ -240,6 +241,17 @@ test("admission screens inline text before the inbox, history and provider", asy
   const split = `failed: ${highlight(fileMarker.slice(0, 7))}${fileMarker.slice(7)}`;
   // Only the unstyled view sees both markers, so the edits disagree.
   const mixed = `${failure}\n${split}`;
+  // The raw scan flags the marker; the plain scan flags a longer value.
+  // The second file repeats the first finding only after removing styling.
+  const marker =
+    "AIK_" +
+    "CI_" +
+    createHash("sha256")
+      .update("synthetic review control")
+      .digest("hex")
+      .slice(0, 24);
+  const first = `${marker}\x1b[mx`;
+  const repeat = `x${marker.slice(0, 4)}\x1b[m${marker.slice(4)}`;
   const pdf = "x%PDF-1.4\n%âãÏÓ\n";
   const input = {
     text: `Compare ${promptMarker} with ghp_example.`,
@@ -263,6 +275,8 @@ test("admission screens inline text before the inbox, history and provider", asy
       { name: "error.log", uri: `data:text/plain;base64,${base64(failure)}` },
       { name: "split.log", uri: `data:text/plain;base64,${base64(split)}` },
       { name: "mixed.log", uri: `data:text/plain;base64,${base64(mixed)}` },
+      { name: "first.log", uri: `data:text/plain;base64,${base64(first)}` },
+      { name: "repeat.log", uri: `data:text/plain;base64,${base64(repeat)}` },
       {
         name: "source.log",
         uri: `data:text/plain;base64,${base64(pdf + log)}`,
@@ -283,6 +297,8 @@ test("admission screens inline text before the inbox, history and provider", asy
     { name: "error.log", content: failure.replace(fileMarker, "[REDACTED]") },
     { name: "split.log", content: "failed: [REDACTED]" },
     { name: "mixed.log", content: "[REDACTED]" },
+    { name: "first.log", content: "[REDACTED]" },
+    { name: "repeat.log", content: "[REDACTED]" },
     { name: "source.log", content: pdf + log },
   ];
   const recovery = "New request after scanner recovery.";
@@ -290,8 +306,10 @@ test("admission screens inline text before the inbox, history and provider", asy
     const json = JSON.stringify(value);
     return ![
       ...syntheticMarkers,
+      marker,
+      repeat,
       split,
-      ...[profile, notes, failure, split, mixed].map(base64),
+      ...[profile, notes, failure, split, mixed, first, repeat].map(base64),
     ].some((s) => json.includes(JSON.stringify(s).slice(1, -1)));
   }
   function stored(value: unknown) {

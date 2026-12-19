@@ -133,6 +133,30 @@ test("the joined scan must retain every standalone finding before releasing repe
   });
 });
 
+test("ordered scans preserve the instruction unless their repeat edits conflict", async () => {
+  await using r = rig();
+  await r.advance(0);
+  const fields = ["Check A B C", "\x1b[mB C", "B C"];
+  const a = [6, 7] as const;
+  const b = [8, 9] as const;
+  const c = [10, 11] as const;
+  async function prompt(raw: Findings["spans"], plain: Findings["spans"]) {
+    const pending = r.scanner.screenFields(fields, { alternatePositions: [1] });
+    for (const spans of [[a], [], [], raw, plain]) {
+      const call = r.calls.at(-1)!;
+      call.reply.resolve(findings(call.input, spans));
+      await settle();
+    }
+    const result = await pending;
+    return result.kind === "failed" ? undefined : result.fields[0];
+  }
+  const both = "Check [REDACTED] [REDACTED] C";
+  expect(await prompt([a, b], [a])).toBe(both);
+  expect(await prompt([a, b], [a, b])).toBe(both);
+  expect(await prompt([a, b], [a, c])).toBe("[REDACTED]");
+  expect(await prompt([a], [])).toBeUndefined();
+});
+
 test("standalone findings share one limit across the batch", async () => {
   await using r = rig();
   await r.advance(0);

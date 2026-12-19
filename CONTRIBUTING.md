@@ -289,13 +289,23 @@ the combined scan fails to reproduce any individual finding exactly.
 Submit up to 32 inline `data:text/plain` files as UTF-8 without binary controls.
 GateGoblin accepts ANSI styling (`ESC [` followed by digits or semicolons and
 `m`), including the optional `ESC [ K` that GNU grep adds after each code.
-GateGoblin checks both the original and unstyled text. It keeps
-clean files unchanged. If only the unstyled copy needs redaction, it sends
-that edited copy. For identical fields such as the prompt, if only one view
-finds additional repeats, GateGoblin keeps that edit. If the edits conflict,
-it replaces the field with `[REDACTED]`. Each extra body counts toward the
-byte limit before GateGoblin decodes the next file. The prompt and up
-to four fields per file use at most 129 fields.
+GateGoblin preserves files it verifies as clean. It keeps the edited original
+if only the original needs redaction or both edits agree after removing styling.
+If only the unstyled copy needs redaction, it sends that edited copy.
+If the edits disagree, it replaces the affected file body with `[REDACTED]`.
+
+For identical fields such as the prompt, GateGoblin keeps the edit that
+covers additional repeats. Conflicting edits replace that field with
+`[REDACTED]`. Only values flagged in one view need an extra search in the
+other. Exact searches share a limit of 134,217,728 UTF-16 code units per
+prompt, counting the text length for each search. If the searches would
+exceed the limit, GateGoblin first rules out impossible matches in one pass.
+If a repeat remains or the searches still exceed the limit, GateGoblin uses
+the verified plain copy when only the formatting is affected. Otherwise it
+replaces just that file body with `[REDACTED]`.
+
+Each extra body counts toward the byte limit before GateGoblin decodes the
+next file. The prompt and up to four fields per file use at most 129 fields.
 Use percent encoding or canonical base64. The optional `;charset=utf-8`
 precedes `;base64`. All fields share 15 seconds and an 8 MiB limit, including
 one newline byte between decoded fields for the combined scan.
