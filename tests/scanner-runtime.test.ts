@@ -526,6 +526,21 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
         JSON.stringify(source).slice(1, -1);
       const clean = scalar(escapeText(transcript("ordinary reply")));
       expect((await deliver(clean)) === JSON.stringify(clean)).toBeTrue();
+      const blocks = (text: string) =>
+        [text.slice(0, 12), text.slice(12)].map((text) => ({
+          type: "text",
+          text,
+        }));
+      for (const source of [
+        JSON.stringify(blocks("ordinary reply")),
+        `log: ${transcript("ordinary reply")}`,
+        `log: ${transcript('quoted "reply" and\na newline')}`,
+        `log: ${JSON.stringify({ messages: [message(fixture.slice(0, 12), true), { role: "user", content: "next" }, message(fixture.slice(12), true)] })}`,
+      ]) {
+        const body = scalar(source);
+        if ((await deliver(body)) !== JSON.stringify(body))
+          wrong.push("transcript control");
+      }
       const wireOnly = "\n" + patterns[0][1].slice(1);
       for (const chat of [true, false]) {
         const schema = (id: string) => {
@@ -547,6 +562,10 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
           wrong.push(`schema ${chat}`);
       }
       const blocked = {
+        bareBlocks: scalar(JSON.stringify(blocks(fixture))),
+        loggedTranscript: scalar(`log: ${transcript(fixture)}`),
+        truncatedTranscript: scalar(transcript(fixture).slice(0, -4)),
+        loggedBlocks: scalar(`log: ${JSON.stringify(blocks(fixture))}`),
         wireOnly: scalar(wireOnly),
         mixedWire: { input: wireOnly, note: fixture },
         arrayTranscript: scalar(JSON.stringify(replies(fixture))),
