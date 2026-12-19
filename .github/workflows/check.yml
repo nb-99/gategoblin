@@ -18,6 +18,10 @@ on:
         description: Measure local screening and queue memory
         type: boolean
         default: false
+      requests:
+        description: Measure outgoing model request screening
+        type: boolean
+        default: false
       engines:
         description: Compare regex engines and compilation modes
         type: boolean
@@ -30,7 +34,7 @@ jobs:
   check:
     name: Repository checks
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.engines && 60 || inputs.integrations && 25 || 10 }}
+    timeout-minutes: ${{ inputs.engines && 60 || inputs.requests && 45 || inputs.integrations && 25 || 10 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,5 +48,7 @@ jobs:
         run: nix develop .#evaluation -c just bench-integrations
       - if: inputs.runtime
         run: nix develop .#evaluation -c just bench-runtime
+      - if: inputs.requests
+        run: nix develop -c just bench-requests
       - if: inputs.engines
         run: nix develop .#evaluation -c just bench-engines

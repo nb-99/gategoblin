@@ -75,6 +75,10 @@ bench-engines:
 bench-runtime:
     bun --no-install tests/scanners/runtime.ts
 
+# Measure the complete outgoing hooks, including verification after redaction.
+bench-requests:
+    bun --no-install tests/scanners/requests.ts
+
 # Check the shipped documentation, including both project skills.
 docs:
     rumdl check README.md CONTRIBUTING.md docs/adr .agents/skills
