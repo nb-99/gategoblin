@@ -454,18 +454,35 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
         )
           wrong.push(`summary at ${position}`);
       }
+      const replies = (text: string) => [
+        message(text.slice(0, 12), true),
+        message(text.slice(12), true),
+      ];
       const transcript = (text: string) =>
-        JSON.stringify({
-          messages: [
-            message(text.slice(0, 12), true),
-            message(text.slice(12), true),
-          ],
-        });
+        JSON.stringify({ messages: replies(text) });
+      const arrayControl = scalar(
+        JSON.stringify([
+          ...replies("ordinary reply"),
+          { role: "user", content: "next" },
+          message(fixture, true),
+        ]),
+      );
+      expect(
+        (await deliver(arrayControl)) ===
+          JSON.stringify(arrayControl).replace(fixture, "[REDACTED]"),
+      ).toBeTrue();
       const escapeText = (source: string) =>
         JSON.stringify(source).slice(1, -1);
       const clean = scalar(escapeText(transcript("ordinary reply")));
       expect((await deliver(clean)) === JSON.stringify(clean)).toBeTrue();
       const blocked = {
+        arrayTranscript: scalar(JSON.stringify(replies(fixture))),
+        nestedArrayTranscript: scalar(
+          JSON.stringify({ history: replies(fixture) }),
+        ),
+        escapedArrayTranscript: scalar(
+          escapeText(JSON.stringify(replies(fixture))),
+        ),
         serialized: rawRepeat(hidden),
         escapedTranscript: scalar(escapeText(transcript(fixture))),
         twiceEscaped: scalar(escapeText(escapeText(transcript(fixture)))),
