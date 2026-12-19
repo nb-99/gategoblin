@@ -156,7 +156,7 @@ test("invalid later fields and oversized batches never start a scan", async () =
   for (const fields of [
     ["prompt", "valid", "\ud800"],
     ["é", "a".repeat(MAX_INPUT_BYTES - 2)],
-    Array<string>(513).fill("x"),
+    Array<string>(1025).fill("x"),
   ]) {
     const pending = r.scanner.screenFields(fields);
     expect(r.calls).toHaveLength(0);

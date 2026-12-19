@@ -1,8 +1,8 @@
 type Use = "content" | "action";
 
-// Bound the standalone scans in one queue turn. A default 100-row grep
-// can need over 300 fields for paths, lines and distinct matched strings.
-export const MAX_FIELDS = 512;
+// A default grep with five distinct matches on each of 100 lines can
+// require over 700 fields including paths, lines and metadata.
+export const MAX_FIELDS = 1024;
 // A model request includes many prior tool calls and their decoded arguments.
 // Keep them together so one contextual match can cover the entire history.
 export const MAX_REQUEST_FIELDS = 4096;

@@ -94,13 +94,14 @@ export async function registerToolScreening(
 ) {
   const unverified =
     "GateGoblin could not verify the tool call. Check the scanner and revise the request.";
-  // Reserve the name or terminal text, plus the LF before the JSON fields.
-  function snapshot<T>(value: T, remaining: number, reserved = 1) {
+  // Reserve the terminal text plus the LF before the JSON fields.
+  function resultSnapshot<T>(value: T, remaining: number, reserved = 1) {
     return jsonSnapshot(
       value,
       remaining - 1,
       MAX_FIELDS - reserved,
       scanner.recordFieldLimit,
+      "terminal",
     );
   }
 
@@ -111,7 +112,12 @@ export async function registerToolScreening(
     // identity of event.input, so use the snapshot only for screening.
     const name = event.tool;
     if (typeof name !== "string") return unverified;
-    const input = snapshot(event.input, remainingBytes([name]));
+    const input = jsonSnapshot(
+      event.input,
+      remainingBytes([name]) - 1,
+      MAX_FIELDS - 1,
+      scanner.recordFieldLimit,
+    );
     if (!input)
       return `Use plain JSON with at most ${MAX_JSON_VALUES} values and ${MAX_FIELDS - 2} distinct nonempty keys and strings. Limit the tool name, JSON and decoded text to 8 MiB.`;
     // OpenCode can echo an unknown name in an error without execute.after.
@@ -151,7 +157,7 @@ export async function registerToolScreening(
         const related =
           metadata === undefined
             ? []
-            : snapshot({ metadata }, remaining)?.fields;
+            : resultSnapshot({ metadata }, remaining)?.fields;
         if (!related) return;
         const result = await screenBlocks(scanner, texts, related, deadline);
         if (result.kind !== "failed")
@@ -185,7 +191,7 @@ export async function registerToolScreening(
       const extra =
         metadata === undefined && output === undefined
           ? { value: {}, fields: [] }
-          : snapshot(
+          : resultSnapshot(
               {
                 ...(metadata !== undefined && { metadata }),
                 ...(output !== undefined && { output }),

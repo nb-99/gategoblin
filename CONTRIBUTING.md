@@ -364,22 +364,25 @@ GateGoblin checks text blocks individually, joined directly and joined with
 newlines. A split marker can become one redacted block. Inconsistent findings,
 file results and failed scans produce a withholding notice. GateGoblin checks
 metadata and structured output in the same batch to catch repeated values.
-It keeps those fields only when the whole batch is clean. For errors, it
-checks the message and metadata together and returns only the screened message.
+It keeps those fields only when the whole batch is clean. Terminal results
+use a checked copy of enumerable string keys, including those on dictionaries
+with no prototype. Symbol and non-enumerable properties stay local.
+For errors, GateGoblin checks the message and metadata together and returns
+only the screened message.
 For native permission denials and corrections, OpenCode 2.5.0 uses private
 [error classes](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/session/to-session-error.ts#L106-L117)
 to identify `permission.rejected`. GateGoblin preserves that classification
 on a fresh error without copying the original feedback, rules or resources.
 Recheck denial and correction handling on host upgrades.
 
-Each tool hook allows 15 seconds, 512 fields and 8 MiB including newline
-separators. A default `grep` with 100 matches can use over 300 fields for
-distinct paths, lines and matched strings. Several distinct matches per line
-can exceed the field limit even at 100 results. The installed test checks both
-`glob` and `grep` at their default limits, including a marked search result.
+Each tool hook allows 15 seconds, 1,024 fields and 8 MiB including newline
+separators. A default `grep` across 100 files with five distinct matches per
+line needs over 700 fields for paths, lines, matched strings and metadata.
+The installed test checks all 100 lines with and without a synthetic secret.
+Denser searches can still exceed the limit. Narrow the pattern or file scope.
 Multiple blocks count individually and again as one concatenated field. JSON
 counts the indented serialization and each distinct nonempty key and string value.
-The name and serialization leave 510 fields for decoded argument strings.
+The name and serialization leave 1,022 fields for decoded argument strings.
 GateGoblin limits each JSON snapshot to 65,536 values, including containers.
 It restores line breaks in the scanner's copy of the serialization. Otherwise
 a multiline configuration file can turn into one long line and time out.

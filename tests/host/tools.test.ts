@@ -339,7 +339,7 @@ async function verifyTools(
   }
 }
 
-test("default glob and grep deliver 100 files unless distinct matches exceed the field budget", async () => {
+test("default glob and multi-match grep deliver all 100 files and redact marked lines", async () => {
   using temp = mkdtempDisposableSync(join(tmpdir(), "search-"));
   const root = realpathSync(temp.path);
   const plugin = install(root);
@@ -362,7 +362,7 @@ test("default glob and grep deliver 100 files unless distinct matches exceed the
       plugin,
     );
     const lines = files.map((_, i) => {
-      const items = Array.from({ length: 4 }, (_, j) => `item${i * 4 + j}`);
+      const items = Array.from({ length: 5 }, (_, j) => `item${i * 5 + j}`);
       return `number ${i} ${items.join(" ")}`;
     });
     for (const [i, file] of files.entries())
@@ -372,11 +372,14 @@ test("default glob and grep deliver 100 files unless distinct matches exceed the
         ["glob", "record-*.txt", "clean"],
         ["grep", "number .+", "clean"],
         ["grep", "item[0-9]*[02468]\\b", "clean"],
-        ["grep", "item[0-9]+", "withheld"],
-        ["grep", "number .+", "redacted"],
+        ["grep", "item[0-9]+", "clean"],
+        ["grep", "item[0-9]+", "redacted"],
       ] as const) {
         if (expected === "redacted")
-          writeFileSync(join(options.cwd, files[99]!), `number 99: ${auth}\n`);
+          writeFileSync(
+            join(options.cwd, files[99]!),
+            `${lines[99]}: ${auth}\n`,
+          );
         call = { name, id: `search_${name}`, input: { pattern } };
         requests.length = 0;
         const session = await createSession(api);
@@ -392,18 +395,14 @@ test("default glob and grep deliver 100 files unless distinct matches exceed the
         if (!record(reply) || typeof reply.content !== "string")
           throw new Error("Missing search response");
         const text = reply.content;
-        if (expected === "withheld") {
-          expect(text === withheld).toBeTrue();
-          continue;
-        }
         expect(files.every((file) => text.includes(file))).toBeTrue();
-        if (name === "grep" && expected === "clean")
+        if (name === "grep")
           expect(
             lines.every((line) => text.includes(line)),
             pattern,
           ).toBeTrue();
         if (expected === "redacted")
-          expect(text.includes("number 99: [REDACTED]")).toBeTrue();
+          expect(text.includes(`${lines[99]}: [REDACTED]`)).toBeTrue();
       }
     });
   } finally {
@@ -612,7 +611,7 @@ test("parser and earlier hook errors bypass screening, but an earlier accessor i
         blocked: true,
         error: true,
         absent: unsafe,
-        text: "Use plain JSON with at most 65536 values and 510 distinct nonempty keys and strings. Limit the tool name, JSON and decoded text to 8 MiB.",
+        text: "Use plain JSON with at most 65536 values and 1022 distinct nonempty keys and strings. Limit the tool name, JSON and decoded text to 8 MiB.",
       },
     ],
     "early",

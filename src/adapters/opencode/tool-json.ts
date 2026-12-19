@@ -20,6 +20,7 @@ export function jsonSnapshot<T>(
   budget = MAX_INPUT_BYTES,
   maxFields = MAX_FIELDS,
   onFieldLimit?: () => void,
+  mode: "inspect" | "terminal" = "inspect",
 ) {
   // Reserve one field for the serialized context, even for empty objects.
   if (maxFields < 1) {
@@ -68,10 +69,18 @@ export function jsonSnapshot<T>(
         items.push(copy(dataValue(value, i), depth + 1));
       return items;
     } else if (value !== null && typeof value === "object") {
-      if (Object.getPrototypeOf(value) !== Object.prototype)
+      const prototype: unknown = Object.getPrototypeOf(value);
+      if (
+        prototype !== Object.prototype &&
+        !(mode === "terminal" && prototype === null)
+      )
         throw new Error("Expected plain JSON");
+      // Only the checked copy leaves the terminal hook. Omit private JS
+      // properties there. The input hook hands the original object back.
+      const keys =
+        mode === "terminal" ? Object.keys(value) : Reflect.ownKeys(value);
       const entries: [string, unknown][] = [];
-      for (const key of Reflect.ownKeys(value)) {
+      for (const key of keys) {
         if (typeof key !== "string") throw new Error("Expected a JSON key");
         field(key);
         entries.push([key, copy(dataValue(value, key), depth + 1)]);
