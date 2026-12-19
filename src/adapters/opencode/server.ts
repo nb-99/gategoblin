@@ -105,15 +105,22 @@ export async function screenPrompt(
     throw new Error(
       "GateGoblin could not screen the prompt. Check the attachments and scanner and retry.",
     );
+  if (result.kind === "clean") return;
   for (const [i, { index, plain }] of styled.entries()) {
     const screenedPlain = result.fields[plainStart + i]!;
-    if (plain === screenedPlain) continue;
     const raw = result.fields[index]!;
+    const rawChanged = raw !== fields[index];
+    const plainChanged = screenedPlain !== plain;
+    const visible = rawChanged ? unstyled(raw) : screenedPlain;
     // Prefer the edited original when both scans agree. Never splice
     // different findings from the two representations into one body.
-    if (raw === fields[index]) result.fields[index] = screenedPlain;
-    else if (unstyled(raw) !== screenedPlain)
-      result.fields[index] = "[REDACTED]";
+    const body = plainChanged && !rawChanged ? screenedPlain : raw;
+    const conflict = rawChanged && plainChanged && visible !== screenedPlain;
+    const choice = conflict ? "withhold" : result.checkRepeats!(body, visible);
+    if (choice === "keep") result.fields[index] = body;
+    else if (choice === "plain" && visible === screenedPlain)
+      result.fields[index] = screenedPlain;
+    else result.fields[index] = "[REDACTED]";
   }
   for (const [i, edit] of edits.entries())
     if (result.fields[i] !== fields[i]) edit(result.fields[i]!);
