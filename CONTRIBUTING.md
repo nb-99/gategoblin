@@ -512,10 +512,11 @@ on the same runner. Both marked modes repeat every check on that baseline.
 
 Latency covers the whole trial, including reading the replacement HTTP body.
 The burst starts five requests together. Wire bytes describe one request.
-Reserved bytes count the UTF-8 fields and separators in each admitted batch.
-Reservations, helper exchanges, helper input bytes and standalone bytes
-saved are averages per trial, including verification. Byte counts exclude
-frame headers and field lengths. Peak RSS covers the Bun client only.
+The last warmup counts reserved UTF-8 bytes (fields and separators) and
+standalone bytes saved for one trial, including verification. Timed trials
+must admit the same number of requests. Helper exchanges and input bytes are
+averages per trial. Byte counts exclude frame headers and field lengths.
+Peak RSS covers the Bun client only.
 Retries, refusals and short scans delayed at least 25 ms behind one request
 are totals. A 1 ms timer submits the short scan. Queue time excludes any
 delay before the timer fires.

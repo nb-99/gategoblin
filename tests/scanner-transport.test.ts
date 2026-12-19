@@ -49,13 +49,16 @@ test("a rejected batch leaves the helper usable, but a scalar reply cannot verif
   const helper = fixture(
     root.path,
     `
-    if (id === 1) clean.writeUInt32BE(0xffffffff, 8);
+    if (id === 1) clean.writeUInt32BE(0x80000002, 8);
     if (id === 3) clean.writeUInt32BE(length, 4);
     await Bun.write(Bun.stdout, clean);
   `,
   );
   try {
-    expect((await helper.scan(["é", "x"])).batch).toBe("rejected");
+    expect(await helper.scan(["é", "x"])).toMatchObject({
+      batch: "rejected",
+      prefix: 2,
+    });
     expect((await helper.scan("next")).spans).toEqual([]);
     await rejected(helper.scan(["é", "x"]), /^Invalid response header$/);
     await helper.exited;

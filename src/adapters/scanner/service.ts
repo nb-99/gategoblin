@@ -66,14 +66,14 @@ type ScanOptions = { signal?: AbortSignal; timeoutMs?: number };
 // Appended copies replace these original positions in a second ordered scan.
 type FieldOptions = ScanOptions & {
   alternatePositions?: readonly number[];
-  verify?: FieldDecision;
+  verify?: object;
 };
 type Result = ScreeningDecision | FieldDecision;
 type Request = {
   use: "action" | "content" | "fields" | "request" | "arguments";
   inputs: readonly string[];
   alternatePositions?: readonly number[];
-  verify?: FieldDecision;
+  verify?: object;
   bytes: number;
   deadline: number;
   signal: AbortSignal | undefined;
@@ -127,7 +127,7 @@ export function createScanner(options: Options) {
   // A redacted result can supply evidence to its own verification once.
   // Neither a retry on a replacement helper nor a new hook inherits it.
   const proofs = new WeakMap<
-    FieldDecision,
+    object,
     { helper: HelperTransport; clear: Set<string> }
   >();
   let reserved = 0;
@@ -278,9 +278,13 @@ export function createScanner(options: Options) {
         const combined = await current.scan(inputs, reusable);
         if (current !== helper || request !== queue[0]) return;
         if (!combined.batch) return interrupt(current);
+        const completed =
+          combined.batch === "rejected"
+            ? inputs.slice(0, combined.prefix)
+            : inputs;
         request.timing.fieldsScanned = Math.max(
           request.timing.fieldsScanned,
-          inputs.filter((field) => field && !reusable?.has(field)).length,
+          completed.filter((field) => field && !reusable?.has(field)).length,
         );
         if (combined.batch === "rejected") result = { kind: "failed" };
         else {
@@ -293,8 +297,11 @@ export function createScanner(options: Options) {
             options.trust,
             true,
           );
-          if (clear?.size && result.kind === "redacted")
-            proofs.set(result, { helper: current, clear });
+          if (clear?.size && result.kind === "redacted") {
+            // Do not keep the original rendered fields alive in the queue.
+            result.proof = {};
+            proofs.set(result.proof, { helper: current, clear });
+          }
         }
       } else if (use === "fields" || use === "request" || use === "arguments") {
         // Retain offsets only. The last scan supplies all bytes for rendering.

@@ -39,6 +39,7 @@ export type FieldDecision =
   | {
       kind: "clean" | "redacted";
       fields: string[];
+      proof?: object;
       excludesFindings?: (wire: string) => boolean;
       checkRepeats?: (
         body: string,

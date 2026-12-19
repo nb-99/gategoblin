@@ -456,7 +456,7 @@ async function rewrite(
     !result.excludesFindings?.(screened)
   )
     throw new Error(refusal);
-  return { screened, result };
+  return { screened, proof: result.proof };
 }
 
 async function screenRequest(
@@ -468,12 +468,12 @@ async function screenRequest(
   // Release the original parse tree before building the verification views.
   const edit = await rewrite(scanner, wire, deadline, signal);
   if (!edit) return wire;
-  const { screened, result } = edit;
+  const { screened, proof } = edit;
   const checked = await scanner.screenRequestFields(
     prepare(scanner, screened).fields,
     {
       ...(signal && { signal }),
-      verify: result,
+      ...(proof && { verify: proof }),
       timeoutMs: deadline - performance.now(),
     },
   );
