@@ -259,7 +259,19 @@ export function createScanner(options: Options) {
     let result: Result;
     try {
       const { inputs, use } = request;
-      if (use === "fields" || use === "request" || use === "arguments") {
+      if (use === "request" && inputs.length > 1) {
+        // One transfer retains the original standalone boundaries and the
+        // LF-joined context. Only a validated batch reply confirms both.
+        const sizes = inputs.map((field) => Buffer.byteLength(field));
+        const combined = await current.scan(inputs.join("\n"), sizes);
+        if (current !== helper || request !== queue[0]) return;
+        if (!combined.batch) return interrupt(current);
+        request.timing.fieldsScanned = sizes.filter(Boolean).length;
+        result =
+          combined.batch === "rejected"
+            ? { kind: "failed" }
+            : renderFields({ fields: inputs, combined }, options.trust, true);
+      } else if (use === "fields" || use === "request" || use === "arguments") {
         // Retain offsets only. The last scan supplies all bytes for rendering.
         const individual: (readonly ByteSpan[])[] = [];
         let count = 0;

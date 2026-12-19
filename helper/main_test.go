@@ -108,6 +108,44 @@ func TestCollectionLimit(t *testing.T) {
 	}
 }
 
+func TestFieldBatches(t *testing.T) {
+	r, err := redact.New(redact.WithRegexEngine(re2.RE2{}), redact.WithConfig(&config.Config{
+		Rules: []config.Rule{
+			{ID: "standalone", Regex: `^SAMPLE_[0-9]{4}$`},
+			{ID: "repeat", Regex: `token=(VALUE_[0-9]{4})`, ValueGroup: 1},
+		},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := func(input string, sizes ...uint32) []byte {
+		frame := binary.BigEndian.AppendUint32(nil, 7)
+		frame = binary.BigEndian.AppendUint32(frame, batchFlag|uint32(len(input)))
+		frame = binary.BigEndian.AppendUint32(frame, uint32(len(sizes)))
+		for _, size := range sizes {
+			frame = binary.BigEndian.AppendUint32(frame, size)
+		}
+		return append(frame, input...)
+	}
+	// The anchored rule matches the second field only in isolation. Losing
+	// that finding must refuse this request without breaking the next frame.
+	frames := append(batch("é\nSAMPLE_1234", 2, 11), batch("VALUE_1234\n\ntoken=VALUE_1234", 10, 0, 16)...)
+	var out bytes.Buffer
+	if err := serve(r, bytes.NewReader(frames), &out); err != nil {
+		t.Fatal(err)
+	}
+	var got [10]uint32
+	want := [10]uint32{7, batchFlag | 14, rejectedBatch, 7, batchFlag | 28, 2, 0, 10, 18, 28}
+	if err := binary.Read(&out, binary.BigEndian, &got); err != nil || got != want || out.Len() != 0 {
+		t.Fatalf("unexpected batch responses %v, %v", got, err)
+	}
+	for _, bad := range [][]byte{batch("x", 1), batch("a b", 1, 1), batch("a\nb", 1, 2), batch("é\nb", 1, 2), batch("a\nb", 1, 0)} {
+		if err := serve(r, bytes.NewReader(bad), &out); err == nil || out.Len() != 0 {
+			t.Fatal("invalid batch accepted")
+		}
+	}
+}
+
 func TestFrames(t *testing.T) {
 	r, err := newRedactor(maxSpans)
 	if err != nil {

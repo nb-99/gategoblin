@@ -21,13 +21,14 @@ export const passReadiness = `
 export function writeHelper(
   path: string,
   reply: string,
-  greeting = "gategoblin/1 betterleaks/2.0.3 re2 lazy\n",
+  greeting = "gategoblin/2 betterleaks/2.0.3 re2 lazy\n",
 ) {
   writeFileSync(
     path,
     `#!${process.execPath}
     await Bun.write(Bun.stdout,${JSON.stringify(greeting)});
-    let header = Buffer.alloc(8), used = 0, last = 0;
+    const header = Buffer.alloc(8), count = Buffer.alloc(4);
+    let used = 0, last = 0;
     for await (let chunk of Bun.stdin.stream()) {
       if (used < 8) {
         const n = Math.min(8-used,chunk.length);
@@ -36,10 +37,19 @@ export function writeHelper(
         chunk = chunk.subarray(n);
         if (used < 8) continue;
       }
-      const id = header.readUInt32BE(), length = header.readUInt32BE(4);
+      const id = header.readUInt32BE(), encoded = header.readUInt32BE(4);
+      const length = encoded & 0x7fffffff;
+      if (encoded !== length && used < 12) {
+        const n = Math.min(12-used,chunk.length);
+        count.set(chunk.subarray(0,n),used-8);
+        used += n;
+        chunk = chunk.subarray(n);
+        if (used < 12) continue;
+      }
+      const table = encoded === length ? 0 : 4 + count.readUInt32BE()*4;
       used += chunk.length;
-      if (used < length + 8) continue;
-      if (used !== length + 8 || id !== ++last) process.exit(1);
+      if (used < length + 8 + table) continue;
+      if (used !== length + 8 + table || id !== ++last) process.exit(1);
       used = 0;
       const clean = Buffer.concat([header,Buffer.alloc(4)]);
       ${reply}

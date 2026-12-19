@@ -108,12 +108,12 @@ async function measure(
       const helper = startHelper(path);
       return {
         ...helper,
-        scan(input) {
+        scan(input, sizes) {
           if (input !== probe) {
             calls++;
             bytes += Buffer.byteLength(input);
           }
-          return helper.scan(input);
+          return helper.scan(input, sizes);
         },
       };
     },

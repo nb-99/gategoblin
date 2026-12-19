@@ -13,6 +13,10 @@ import {
   registerToolScreening,
   screenBlocks,
 } from "../src/adapters/opencode/tools.ts";
+import {
+  renderFields,
+  type ByteSpan,
+} from "../src/adapters/scanner/findings.ts";
 import { createScanner } from "../src/adapters/scanner/service.ts";
 import { startHelper } from "../src/adapters/scanner/transport.ts";
 import {
@@ -332,8 +336,35 @@ test("HTTP replacements preserve transport options and cancellation", async () =
 for (const transport of ["http.request", "experimental.ws.send"]) {
   test(`${transport} screens split replies and rejects ambiguous history`, async () => {
     const { scanner, hooks, session } = requestHooks();
+    const reference = startHelper(binary);
+    let comparisons = 0;
     try {
-      await registerRequestScreening(session, scanner);
+      // Compare each pass, including the rewritten payload, with the original
+      // per-field exchanges. Never print the input or untrusted findings.
+      await registerRequestScreening(session, {
+        ...scanner,
+        async screenRequestFields(fields, options) {
+          comparisons++;
+          const individual: (readonly ByteSpan[])[] = [];
+          for (const field of fields)
+            individual.push(field ? (await reference.scan(field)).spans : []);
+          const combined = await reference.scan(fields.join("\n"));
+          const expected = renderFields(
+            { fields, individual, combined },
+            undefined,
+            true,
+          );
+          const actual = await scanner.screenRequestFields(fields, options);
+          if (
+            actual.kind === expected.kind &&
+            (actual.kind === "failed" ||
+              (expected.kind !== "failed" &&
+                isDeepStrictEqual(actual.fields, expected.fields)))
+          )
+            comparisons--;
+          return actual;
+        },
+      });
       const run = hooks.get(transport)!;
       async function deliver(body: object) {
         const wire = JSON.stringify(body);
@@ -745,8 +776,11 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
         (await deliver(call(JSON.stringify({ name: fixture })))) ===
           JSON.stringify(call(JSON.stringify({ name: "[REDACTED]" }))),
       ).toBeTrue();
+      // Check outside the hooks, which turn thrown errors into refusals.
+      expect(comparisons).toBe(0);
       expect(wrong).toEqual([]);
     } finally {
+      await reference.close();
       await scanner.close();
     }
   });

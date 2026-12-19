@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { MAX_REQUEST_FIELDS } from "../../protection/screen.ts";
 import type { ByteSpan, Findings } from "./findings.ts";
 
 export const MAX_INPUT_BYTES = 8 * 1024 * 1024;
@@ -6,27 +7,32 @@ export const MAX_SPANS = 65_536;
 const REQUEST_HEADER = 8;
 const RESPONSE_HEADER = 12;
 const SPAN_BYTES = 8;
-const greeting = Buffer.from("gategoblin/1 betterleaks/2.0.3 re2 lazy\n");
+const greeting = Buffer.from("gategoblin/2 betterleaks/2.0.3 re2 lazy\n");
+const BATCH_FLAG = 0x80000000;
+const REJECTED_BATCH = 0xffffffff;
+type Reply = Findings &
+  ({ batch?: never } | { batch: "verified" } | { batch: "rejected" });
 
 export interface HelperTransport {
-  scan(input: string): Promise<Findings>;
+  scan(input: string, sizes?: readonly number[]): Promise<Reply>;
   close(): Promise<void>;
   exited: Promise<void>;
 }
 
 interface ActiveScan {
   readonly id: number;
+  readonly encodedLength: number;
   readonly payload: Uint8Array;
   readonly header: Buffer;
   headerOffset: number;
   body: Buffer | undefined;
   bodyOffset: number;
   spanCount: number;
-  resolve: (spans: readonly ByteSpan[]) => void;
+  resolve: (spans: readonly ByteSpan[] | null) => void;
   reject: (error: Error) => void;
 }
 
-function encodeRequest(id: number, input: string) {
+function encodeRequest(id: number, input: string, sizes?: readonly number[]) {
   if (input.length > MAX_INPUT_BYTES) {
     throw new Error("Input exceeds maximum size");
   }
@@ -35,13 +41,22 @@ function encodeRequest(id: number, input: string) {
     throw new Error("Input exceeds maximum size");
   }
   if (!input.isWellFormed()) throw new Error("Invalid UTF-16 input");
-  const frame = Buffer.allocUnsafe(REQUEST_HEADER + byteLength);
+  if (sizes && (sizes.length < 2 || sizes.length > MAX_REQUEST_FIELDS))
+    throw new Error("Invalid field count");
+  const offset = REQUEST_HEADER + (sizes ? 4 + 4 * sizes.length : 0);
+  const frame = Buffer.allocUnsafe(offset + byteLength);
+  const encodedLength = byteLength + (sizes ? BATCH_FLAG : 0);
   frame.writeUInt32BE(id, 0);
-  frame.writeUInt32BE(byteLength, 4);
-  if (frame.write(input, REQUEST_HEADER, "utf8") !== byteLength) {
+  frame.writeUInt32BE(encodedLength, 4);
+  if (sizes) {
+    frame.writeUInt32BE(sizes.length, REQUEST_HEADER);
+    for (const [i, size] of sizes.entries())
+      frame.writeUInt32BE(size, REQUEST_HEADER + 4 + 4 * i);
+  }
+  if (frame.write(input, offset, "utf8") !== byteLength) {
     throw new Error("Invalid UTF-16 input");
   }
-  return { frame, payload: frame.subarray(REQUEST_HEADER) };
+  return { frame, payload: frame.subarray(offset), encodedLength };
 }
 
 function isUtf8Boundary(payload: Uint8Array, offset: number): boolean {
@@ -156,16 +171,19 @@ export function startHelper(binary: string): HelperTransport {
       const id = current.header.readUInt32BE(0);
       const length = current.header.readUInt32BE(4);
       const count = current.header.readUInt32BE(8);
-      if (
-        id !== current.id ||
-        length !== current.payload.byteLength ||
-        count > MAX_SPANS
-      ) {
+      chunk = chunk.subarray(take);
+      if (id !== current.id || length !== current.encodedLength) {
         return new Error("Invalid response header");
       }
+      if (length >= BATCH_FLAG && count === REJECTED_BATCH) {
+        if (chunk.length) return new Error("Excess response data");
+        active = undefined;
+        current.resolve(null);
+        return;
+      }
+      if (count > MAX_SPANS) return new Error("Invalid response header");
       current.spanCount = count;
       current.body = Buffer.allocUnsafe(count * SPAN_BYTES);
-      chunk = chunk.subarray(take);
     }
     if (chunk.length > current.body.length - current.bodyOffset) {
       return new Error("Excess response data");
@@ -230,26 +248,33 @@ export function startHelper(binary: string): HelperTransport {
   });
 
   return {
-    async scan(input) {
+    async scan(input, sizes) {
       if (closed) throw new Error("Helper closed");
       if (busy) throw new Error("Helper busy");
       const nextId = (sequence + 1) >>> 0 || 1;
-      const { frame, payload } = encodeRequest(nextId, input);
+      const { frame, payload, encodedLength } = encodeRequest(
+        nextId,
+        input,
+        sizes,
+      );
       sequence = nextId;
       busy = true;
-      const response = new Promise<readonly ByteSpan[]>((resolve, reject) => {
-        active = {
-          id: nextId,
-          payload,
-          header: Buffer.allocUnsafe(RESPONSE_HEADER),
-          headerOffset: 0,
-          body: undefined,
-          bodyOffset: 0,
-          spanCount: 0,
-          resolve,
-          reject,
-        };
-      });
+      const response = new Promise<readonly ByteSpan[] | null>(
+        (resolve, reject) => {
+          active = {
+            id: nextId,
+            encodedLength,
+            payload,
+            header: Buffer.allocUnsafe(RESPONSE_HEADER),
+            headerOffset: 0,
+            body: undefined,
+            bodyOffset: 0,
+            spanCount: 0,
+            resolve,
+            reject,
+          };
+        },
+      );
       try {
         const [, spans] = await Promise.all([
           writeFrame(child.stdin, frame),
@@ -257,7 +282,12 @@ export function startHelper(binary: string): HelperTransport {
         ]);
         // Extra output can retire the helper after parsing but before flush.
         if (closed) throw new Error("Helper closed");
-        return { bytes: payload, spans };
+        if (!spans) return { bytes: payload, spans: [], batch: "rejected" };
+        return {
+          bytes: payload,
+          spans,
+          ...(sizes && { batch: "verified" as const }),
+        };
       } catch (error) {
         const failure =
           error instanceof Error ? error : new Error("Helper failed");

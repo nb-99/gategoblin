@@ -47,11 +47,11 @@ export type FieldDecision =
     }
   | { kind: "failed" };
 
-type FieldView = {
-  fields: readonly string[];
-  individual: readonly (readonly ByteSpan[])[];
-  combined: Findings;
-};
+type FieldView = { fields: readonly string[] } & (
+  | { individual: readonly (readonly ByteSpan[])[]; combined: Findings }
+  // Only a verified model batch may omit the client-side standalone ranges.
+  | { individual?: never; combined: Findings & { batch: "verified" } }
+);
 
 type ViewHits = { added: boolean[]; matches: Set<string> };
 
@@ -70,7 +70,7 @@ export function renderFields(
   let changed = false;
   for (const [i, field] of fields.entries()) {
     const end = offset + Buffer.byteLength(field);
-    const standalone = individual[i]!;
+    const standalone = individual?.[i] ?? [];
     let matched = 0;
     const ranges: ByteSpan[] = [];
     while (next < combined.length && combined[next]![0] < end) {
