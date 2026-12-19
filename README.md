@@ -12,10 +12,12 @@ after the first hook are outside the input check. Malformed or incomplete
 tool arguments can appear in parser errors that bypass both hooks.
 
 GateGoblin also screens [outgoing model requests](CONTRIBUTING.md#outgoing-model-requests)
-on two tested text routes, including retries. This cannot remove content
-already displayed or stored. Slash commands such as `/goal`, Code Mode, live
-tool progress, permission previews and errors from earlier hooks remain
-unsupported.
+on two tested text routes, including retries and [session calls for titles,
+compaction and generation](CONTRIBUTING.md#auxiliary-model-calls). Stateless
+`ctx.experimental.generate.text` skips these checks. Outgoing screening cannot
+remove content already displayed or stored. Slash commands such as `/goal`,
+Code Mode, live tool progress, permission previews and errors from earlier
+hooks remain unsupported.
 There is no release yet.
 
 ## Two planned jobs for one goblin

@@ -58,3 +58,7 @@ marker across reply fragments. Include a tool call in the same reply that
 would change meaning after redaction. Verify that the displayed and stored
 text is unchanged and the tool never executes. Reuse the text in a follow-up
 request and verify that the provider gets the benign text without the marker.
+
+The [auxiliary call tests](../../CONTRIBUTING.md#auxiliary-model-calls)
+show that stateless `ctx.experimental.generate.text` skips the session
+hooks. Callers must screen those requests before invoking the API.
