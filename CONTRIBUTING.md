@@ -409,9 +409,10 @@ client stream and history after restart. The provider gets the redacted text
 on replay. If the helper fails twice, the affected payload never arrives.
 A fresh request in the same session can succeed after recovery.
 
-Use UTF-8 JSON as serialized by `JSON.stringify`. The scanner checks structured
-context and decodes embedded JSON objects, arrays and string literals in
-both keys and values. It joins text blocks within each `content`, `output`
+Use UTF-8 JSON as serialized by `JSON.stringify`. The scanner checks the exact
+serialization and the structured context. It decodes embedded JSON objects,
+arrays and string literals in both keys and values. It joins text blocks
+within each `content`, `output`
 or reasoning `summary` array.
 It joins consecutive assistant messages in Chat Completions and Responses.
 It checks Responses replies both with and without reasoning summaries.
@@ -420,8 +421,9 @@ and the final answer gets a replacement in each affected item.
 
 GateGoblin withholds requests with duplicate or flagged object keys, ambiguous
 edits or flagged protocol identifiers such as model names, function names,
-roles, message IDs and tool call IDs. If later turns keep replaying a blocked
-value from history, start a new session with a clean prompt.
+roles, message IDs and tool call IDs. Values in tool schema `examples` are
+ordinary data, even under keys such as `id`. If later turns keep replaying
+a blocked value from history, start a new session with a clean prompt.
 If the scanner flags `prompt_cache_key`, the
 plugin drops that optional field so unrelated sessions do not share the
 same replacement key. Before rescanning, GateGoblin checks the serialized
@@ -435,11 +437,12 @@ views. The 512-field limit for a single tool blocked the follow-up after
 scanner can still find repeated values across the entire history. A history
 over budget can block every later turn. Start a new session in that case.
 
-The byte limit applies to scanner input, not the wire size. In a macOS ARM64
-probe, a 1.6 MiB JSON tool response used about 5.7 MiB of the 32 MiB queue.
-The helper checked each field separately and then all fields together. It
-received 7.3 times the wire bytes for a clean request and 14.5 times after
-redaction. A 2.5 MiB request with a larger JSON response exceeded the limit.
+Before scanner submission, each plugin instance allows up to 32 concurrent
+HTTP readers sharing 32 MiB of input. The scanner's separate 8 MiB limit
+counts the serialized request once alongside all decoded views. The helper
+checks each field separately and then all fields together.
+See [#52](https://github.com/nb-99/gategoblin/issues/52)
+for measurements before the separate serialization check.
 
 Treat other providers, non-text inputs, URLs, headers, later edits and
 requests outside primary turns as unsupported.
