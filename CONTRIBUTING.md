@@ -285,7 +285,13 @@ GateGoblin blocks the submission if a finding crosses a field boundary or
 the combined scan fails to reproduce any individual finding exactly.
 
 Submit up to 32 inline `data:text/plain` files as UTF-8 without binary controls.
-The prompt and up to three fields per file use at most 97 fields.
+GateGoblin accepts ANSI styling (`ESC [` followed by digits or semicolons and
+`m`), including the optional `ESC [ K` that GNU grep adds after each code.
+GateGoblin checks both the original and unstyled text. It keeps
+clean files unchanged. If only the unstyled copy needs redaction, it sends
+that edited copy. If both edits disagree, it replaces the file body with
+`[REDACTED]`. The extra copy counts toward the byte limit. The prompt and up
+to four fields per file use at most 129 fields.
 Use percent encoding or canonical base64. The optional `;charset=utf-8`
 precedes `;base64`. All fields share 15 seconds and an 8 MiB limit, including
 one newline byte between decoded fields for the combined scan.

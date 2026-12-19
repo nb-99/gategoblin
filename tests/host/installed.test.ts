@@ -232,6 +232,14 @@ test("admission screens inline text before the inbox, history and provider", asy
   const notes = `café + 100%\r\nkey: ${fileMarker}`;
   const profile = `profile: demo\n${multiline}\nregion: eu\n`;
   const control = "benign: café + 50%\r\nsecond line 🗝";
+  const log = "\x1b[1;32mPASS\x1b[0m café\r\n";
+  const failure = `\x1b[31m${fileMarker}\x1b[0m`;
+  // GNU grep --color=always emits ESC[K after both style changes.
+  const highlight = (match: string) => `\x1b[01;31m\x1b[K${match}\x1b[m\x1b[K`;
+  const grep = `${highlight("error")}: bad thing\n`;
+  const split = `failed: ${highlight(fileMarker.slice(0, 7))}${fileMarker.slice(7)}`;
+  // Only the unstyled view sees both markers, so the edits disagree.
+  const mixed = `${failure}\n${split}`;
   const input = {
     text: `Compare ${promptMarker} with ghp_example.`,
     files: [
@@ -249,6 +257,11 @@ test("admission screens inline text before the inbox, history and provider", asy
         name: "control.txt",
         uri: `data:text/plain,${encodeURIComponent(control)}`,
       },
+      { name: "build.log", uri: `data:text/plain,${encodeURIComponent(log)}` },
+      { name: "grep.log", uri: `data:text/plain,${encodeURIComponent(grep)}` },
+      { name: "error.log", uri: `data:text/plain;base64,${base64(failure)}` },
+      { name: "split.log", uri: `data:text/plain;base64,${base64(split)}` },
+      { name: "mixed.log", uri: `data:text/plain;base64,${base64(mixed)}` },
     ],
   };
   const text = "Compare [REDACTED] with ghp_example.";
@@ -260,13 +273,20 @@ test("admission screens inline text before the inbox, history and provider", asy
       content: "profile: demo\n[REDACTED]\nregion: eu\n",
     },
     { name: "control.txt", content: control },
+    { name: "build.log", content: log },
+    { name: "grep.log", content: grep },
+    { name: "error.log", content: failure.replace(fileMarker, "[REDACTED]") },
+    { name: "split.log", content: "failed: [REDACTED]" },
+    { name: "mixed.log", content: "[REDACTED]" },
   ];
   const recovery = "New request after scanner recovery.";
   function clean(value: unknown) {
     const json = JSON.stringify(value);
-    return ![...syntheticMarkers, base64(profile), base64(notes)].some((s) =>
-      json.includes(JSON.stringify(s).slice(1, -1)),
-    );
+    return ![
+      ...syntheticMarkers,
+      split,
+      ...[profile, notes, failure, split, mixed].map(base64),
+    ].some((s) => json.includes(JSON.stringify(s).slice(1, -1)));
   }
   function stored(value: unknown) {
     if (!record(value) || value.text !== text || !Array.isArray(value.files))
@@ -356,6 +376,10 @@ test("admission screens inline text before the inbox, history and provider", asy
         { uri: "data:text/plain;base64,/w==" },
         { uri: "data:text/plain;base64,YQ" },
         { uri: "data:text/plain,%00binary" },
+        { uri: "data:text/plain,%1B%5B2J" },
+        { uri: "data:text/plain,%1B%5B31m%1B%5B2K" },
+        { uri: "data:text/plain,%1B%5B31" },
+        { uri: "data:text/plain,%1B%5B31m%25PDF-1.4" },
         { uri: "data:text/plain,%25PDF-1.4%20example" },
         { uri: `data:text/plain;base64,${base64("GIF89a example")}` },
         { uri: "data:text/plain,RIFF1234WAVE" },

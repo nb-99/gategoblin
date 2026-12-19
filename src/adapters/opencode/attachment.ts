@@ -7,10 +7,9 @@ const header = /^data:text\/plain(?:;charset=utf-8)?(;base64)?,/i;
 // OpenCode 2.5.0 sniffs bytes even for declared text/plain. After rejecting
 // invalid UTF-8 and binary controls, these signatures can still select media
 // in core/src/mime.ts and ai/src/utils/media-type.ts. Offsets count bytes.
-function isPlainText(text: string) {
-  if (/[\x00-\x08\x0e-\x1f]/.test(text)) return false;
+function hasMediaSignature(text: string) {
   const prefix = Buffer.from(text.slice(0, 12)).toString("latin1", 0, 12);
-  return !(
+  return (
     /^(?:%PDF-|GIF8[79]a|fLaC)/.test(prefix) ||
     (prefix.length === 12 && prefix.startsWith("ftyp", 4)) ||
     /^RIFF.{4}(?:WEBP|WAVE|AVI )/s.test(prefix) ||
@@ -18,7 +17,13 @@ function isPlainText(text: string) {
   );
 }
 
-export function inlineText(uri: string, remaining: number): string {
+// GNU grep appends erase-to-end-of-line (ESC[K) to its style changes.
+// Strip that pair for scanning without interpreting other terminal commands.
+export function unstyled(text: string) {
+  return text.replace(/\x1b\[[\d;]*m(?:\x1b\[K)?/g, "");
+}
+
+export function inlineText(uri: string, remaining: number) {
   const match = header.exec(uri);
   if (!match || !uri.startsWith("data:"))
     throw new Error(
@@ -65,11 +70,17 @@ export function inlineText(uri: string, remaining: number): string {
       text = firstEscape < 0 ? payload : decodeURIComponent(payload);
       if (!text.isWellFormed()) throw new Error();
     }
-    if (isPlainText(text)) return text;
+    const plain = unstyled(text);
+    if (
+      !/[\x00-\x08\x0e-\x1f]/.test(plain) &&
+      !hasMediaSignature(text) &&
+      (plain === text || !hasMediaSignature(plain))
+    )
+      return { text, plain };
   } catch {
     // Never echo an untrusted URI or a decoder error to the host.
   }
   throw new Error(
-    "Use valid UTF-8 text with percent encoding or standard base64.",
+    "Use percent-encoded or base64 UTF-8 text. Remove binary data and unsupported terminal controls.",
   );
 }

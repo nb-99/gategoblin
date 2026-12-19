@@ -3,11 +3,11 @@ import { fileURLToPath } from "node:url";
 import { createDiagnostics } from "../../diagnostics.ts";
 import { createScanner, DEFAULT_TIMEOUT_MS } from "../scanner/service.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
-import { inlineText } from "./attachment.ts";
+import { inlineText, unstyled } from "./attachment.ts";
 import { registerRequestScreening } from "./requests.ts";
 import { registerToolScreening } from "./tools.ts";
 
-// One prompt plus a name, description and body per file gives at most 97 fields.
+// One prompt plus name, description, body and optional unstyled body per file.
 const MAX_ATTACHMENTS = 32;
 
 // Resolve the matched helper from the installation, never from project options.
@@ -48,10 +48,14 @@ export default {
         let remaining = MAX_INPUT_BYTES;
         const fields: string[] = [];
         const edits: ((value: string) => void)[] = [];
-        function add(text: string, edit: (value: string) => void) {
+        const styled: { index: number; plain: string }[] = [];
+        function reserve(text: string) {
           remaining -= Buffer.byteLength(text) + (fields.length ? 1 : 0);
           if (remaining < 0)
             throw new Error("Reduce the prompt and its attachments to 8 MiB.");
+        }
+        function add(text: string, edit: (value: string) => void) {
+          reserve(text);
           fields.push(text);
           edits.push(edit);
         }
@@ -68,10 +72,19 @@ export default {
             add(file.description, (value) => {
               file.description = value;
             });
-          add(inlineText(file.uri, remaining), (value) => {
+          const { text, plain } = inlineText(file.uri, remaining);
+          if (plain !== text) {
+            reserve(plain);
+            styled.push({ index: fields.length, plain });
+          }
+          add(text, (value) => {
             file.uri = `data:text/plain;base64,${Buffer.from(value).toString("base64")}`;
           });
         }
+        // Keep the original fields adjacent for cross-field checks. A style
+        // change can split a secret that is visible in the rendered log.
+        const plainStart = fields.length;
+        for (const { plain } of styled) fields.push(plain);
         const result = await scanner.screenFields(fields, {
           timeoutMs: deadline - performance.now(),
         });
@@ -79,8 +92,18 @@ export default {
           throw new Error(
             "GateGoblin could not screen the prompt. Check the attachments and scanner and retry.",
           );
-        for (const [i, value] of result.fields.entries())
-          if (value !== fields[i]) edits[i]!(value);
+        for (const [i, { index, plain }] of styled.entries()) {
+          const screenedPlain = result.fields[plainStart + i]!;
+          if (plain === screenedPlain) continue;
+          const raw = result.fields[index]!;
+          // Prefer the edited original when both scans agree. Never splice
+          // different findings from the two representations into one body.
+          if (raw === fields[index]) result.fields[index] = screenedPlain;
+          else if (unstyled(raw) !== screenedPlain)
+            result.fields[index] = "[REDACTED]";
+        }
+        for (const [i, edit] of edits.entries())
+          if (result.fields[i] !== fields[i]) edit(result.fields[i]!);
       });
     } catch (error) {
       await scanner.close();
