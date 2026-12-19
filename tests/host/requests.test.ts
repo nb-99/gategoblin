@@ -385,8 +385,13 @@ test("a long tool history can finish and accept a new prompt in the same session
   const root = realpathSync(temp.path);
   const plugin = install(root);
   const files = Array.from({ length: 120 }, (_, i) => `record-${i}.txt`);
-  const source =
-    'const rows = [{"text":"hello"},{"text":"world"}]; const x = rows[0];';
+  const samples = [
+    'const rows = [{"text":"hello"},{"text":"world"}]; const x = rows[0];',
+    'INFO [{"text":"fetch"},{"text":"build"}] [done]',
+    "headers: { Authorization: `Bearer ${process.env.API_TOKEN}` }",
+    "export const tokenPattern = /\\btoken\\s*=\\s*(\\S+)/i;",
+    '{"id":"job-42","type":"build","status":"ok","durationMs":4312}',
+  ];
   const example = JSON.stringify(
     { id: replyMarker, example: "Record summary" },
     null,
@@ -420,7 +425,7 @@ test("a long tool history can finish and accept a new prompt in the same session
     for (const [i, file] of files.entries())
       writeFileSync(
         join(options.cwd, file),
-        `Record number ${i}.\n${i === 0 ? source : ""}`,
+        `Record number ${i}.\n${samples[i] ?? ""}`,
       );
     await withServer(options, async (api) => {
       const session = await createSession(api);
@@ -434,9 +439,11 @@ test("a long tool history can finish and accept a new prompt in the same session
           files.every((_, i) => body.includes(`Record number ${i}.`)),
         ).toBeTrue();
       expect(received.at(-1)!.includes("Compare the records.")).toBeTrue();
-      expect(
-        received.at(-1)!.includes(JSON.stringify(source).slice(1, -1)),
-      ).toBeTrue();
+      for (const sample of samples)
+        expect(
+          received.at(-1)!.includes(JSON.stringify(sample).slice(1, -1)),
+          sample,
+        ).toBeTrue();
       expect(received.at(-1)!.includes(replyMarker)).toBeFalse();
       expect(
         received

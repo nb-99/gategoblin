@@ -361,17 +361,17 @@ test("default glob and grep deliver 100 files unless distinct matches exceed the
       "sample",
       plugin,
     );
-    for (const [i, file] of files.entries()) {
+    const lines = files.map((_, i) => {
       const items = Array.from({ length: 4 }, (_, j) => `item${i * 4 + j}`);
-      writeFileSync(
-        join(options.cwd, file),
-        `number ${i} ${items.join(" ")}\n`,
-      );
-    }
+      return `number ${i} ${items.join(" ")}`;
+    });
+    for (const [i, file] of files.entries())
+      writeFileSync(join(options.cwd, file), `${lines[i]}\n`);
     await withServer(options, async (api) => {
       for (const [name, pattern, expected] of [
         ["glob", "record-*.txt", "clean"],
         ["grep", "number .+", "clean"],
+        ["grep", "item[0-9]*[02468]\\b", "clean"],
         ["grep", "item[0-9]+", "withheld"],
         ["grep", "number .+", "redacted"],
       ] as const) {
@@ -397,12 +397,13 @@ test("default glob and grep deliver 100 files unless distinct matches exceed the
           continue;
         }
         expect(files.every((file) => text.includes(file))).toBeTrue();
-        if (name === "grep")
+        if (name === "grep" && expected === "clean")
           expect(
-            text.includes(
-              expected === "redacted" ? "number 99: [REDACTED]" : "number 99",
-            ),
+            lines.every((line) => text.includes(line)),
+            pattern,
           ).toBeTrue();
+        if (expected === "redacted")
+          expect(text.includes("number 99: [REDACTED]")).toBeTrue();
       }
     });
   } finally {
@@ -417,6 +418,7 @@ const contextual = createHash("sha256")
   .slice(0, 24);
 test("installed tool screening protects execution, client events, history and reuse", async () => {
   const encodedNote = JSON.stringify({ note: `token = "${contextual}"` });
+  const checksum = createHash("sha256").update("artifact").digest("hex");
   await verifyTools([
     {
       recordId: "unknown",
@@ -438,6 +440,26 @@ test("installed tool screening protects execution, client events, history and re
       text: await failureReport(auth),
     },
     { recordId: "available", text: "Available" },
+    // Authentication belongs to the tool. References to credentials and
+    // diagnostics about missing credentials must still reach the caller.
+    {
+      recordId: "deploy/production",
+      extraArgs: {
+        options: { preview: true, note: "Authorization: Bearer ${TOKEN}" },
+      },
+      text: "env: GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}",
+      provider: "env: \nGITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}",
+    },
+    {
+      recordId: "builds/café/artifact.zip",
+      text: `sha256: ${checksum}`,
+      provider: `sha256: \n${checksum}`,
+    },
+    {
+      recordId: "private-package",
+      text: "401 Unauthorized: set GITHUB_TOKEN or run gh auth login.",
+      error: true,
+    },
     {
       recordId: "preview",
       extraArgs: { options: '{"preview":"true"}', dryRun: true },
