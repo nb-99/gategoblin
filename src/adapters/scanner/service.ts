@@ -10,6 +10,7 @@ import {
 import {
   render,
   renderFields,
+  renderFieldViews,
   type FieldDecision,
   type ByteSpan,
   type FixtureTrust,
@@ -62,10 +63,13 @@ type Options = {
 };
 
 type ScanOptions = { signal?: AbortSignal; timeoutMs?: number };
+// Appended copies replace these original positions in a second ordered scan.
+type FieldOptions = ScanOptions & { alternatePositions?: readonly number[] };
 type Result = ScreeningDecision | FieldDecision;
 type Request = {
   use: "action" | "content" | "fields" | "request" | "arguments";
   inputs: readonly string[];
+  alternatePositions?: readonly number[];
   bytes: number;
   deadline: number;
   signal: AbortSignal | undefined;
@@ -279,18 +283,35 @@ export function createScanner(options: Options) {
         }
         if (count > MAX_SPANS) result = { kind: "failed" };
         else {
-          const combined = await current.scan(inputs.join("\n"));
+          const positions = request.alternatePositions;
+          const originals = positions
+            ? inputs.slice(0, -positions.length)
+            : inputs;
+          const combined = await current.scan(originals.join("\n"));
           if (current !== helper || request !== queue[0]) return;
+          // Reuse standalone spans for shared fields. Both joins must finish
+          // before consulting fixture trust, which can change during a scan.
+          const original = { fields: originals, individual, combined };
+          if (positions) {
+            const fields = [...originals];
+            const spans = individual.slice(0, originals.length);
+            for (const [i, position] of positions.entries()) {
+              fields[position] = inputs[originals.length + i]!;
+              spans[position] = individual[originals.length + i]!;
+            }
+            const joined = await current.scan(fields.join("\n"));
+            if (current !== helper || request !== queue[0]) return;
+            result = renderFieldViews(
+              original,
+              { fields, individual: spans, combined: joined },
+              positions,
+              options.trust,
+            );
+          } else {
+            result = renderFields(original, options.trust, use === "request");
+          }
           if (inputs.length === 1 && inputs[0])
             request.timing.fieldsScanned = 1;
-          // Revocation applies until settlement. Do not yield after reading trust.
-          result = renderFields(
-            inputs,
-            individual,
-            combined,
-            options.trust,
-            use === "request",
-          );
           if (use === "arguments" && result.kind !== "failed")
             result = decideAction(inputs[0]!, result.kind === "redacted");
         }
@@ -358,7 +379,7 @@ export function createScanner(options: Options) {
   function submit(
     use: "fields" | "request",
     chunks: readonly string[],
-    options?: ScanOptions,
+    options?: FieldOptions,
   ): Promise<FieldDecision>;
   function submit(
     use: "content" | "action" | "arguments",
@@ -368,7 +389,11 @@ export function createScanner(options: Options) {
   function submit(
     use: Request["use"],
     chunks: readonly string[],
-    { signal, timeoutMs = DEFAULT_TIMEOUT_MS }: ScanOptions = {},
+    {
+      signal,
+      timeoutMs = DEFAULT_TIMEOUT_MS,
+      alternatePositions,
+    }: FieldOptions = {},
   ): Promise<Result> {
     const reject = (reason: ScanTiming["outcome"]) => {
       record(timing(reason));
@@ -387,6 +412,15 @@ export function createScanner(options: Options) {
     const maxFields = use === "request" ? MAX_REQUEST_FIELDS : MAX_FIELDS;
     if (batch && chunks.length > maxFields) return reject("field-limit");
     if (batch && !chunks.length) return reject("overloaded");
+    if (alternatePositions?.length) {
+      const originals = chunks.length - alternatePositions.length;
+      let last = -1;
+      for (const i of alternatePositions) {
+        if (!Number.isInteger(i) || i <= last || i >= originals)
+          return reject("failed");
+        last = i;
+      }
+    }
     // Unlike chunks of one delivery, distinct fields must not extend a
     // token at the end of the preceding field. Reserve the separating LFs.
     const bytes = measure(chunks, limit) + (batch ? chunks.length - 1 : 0);
@@ -399,6 +433,9 @@ export function createScanner(options: Options) {
     enqueue({
       use,
       inputs,
+      ...(alternatePositions?.length && {
+        alternatePositions: [...alternatePositions],
+      }),
       bytes,
       signal,
       deadline,
@@ -424,7 +461,7 @@ export function createScanner(options: Options) {
     ) {
       return submit(use, chunks, options);
     },
-    screenFields(fields: readonly string[], options?: ScanOptions) {
+    screenFields(fields: readonly string[], options?: FieldOptions) {
       return submit("fields", fields, options);
     },
     screenRequestFields(fields: readonly string[], options?: ScanOptions) {

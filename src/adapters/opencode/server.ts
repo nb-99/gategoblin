@@ -1,9 +1,10 @@
 import type { Plugin } from "@opencode/plugin";
+import type { SessionPrompt } from "@opencode/plugin/promise/session";
 import { fileURLToPath } from "node:url";
 import { createDiagnostics } from "../../diagnostics.ts";
 import { createScanner, DEFAULT_TIMEOUT_MS } from "../scanner/service.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
-import { inlineText, unstyled } from "./attachment.ts";
+import { checkedText, inlineText, unstyled } from "./attachment.ts";
 import { registerRequestScreening } from "./requests.ts";
 import { registerToolScreening } from "./tools.ts";
 
@@ -22,89 +23,7 @@ export default {
     try {
       await registerRequestScreening(ctx.session, scanner);
       await registerToolScreening(ctx.tool, scanner);
-      await ctx.session.hook("prompt", async ({ prompt, metadata }) => {
-        // OpenCode stores the edited draft and resolves references after this hook.
-        const files = prompt.files ?? [];
-        if (files.length > MAX_ATTACHMENTS)
-          throw new Error(
-            `Reduce the prompt to at most ${MAX_ATTACHMENTS} inline text files.`,
-          );
-        if (
-          (metadata && Object.keys(metadata).length) ||
-          prompt.agents?.length ||
-          prompt.skills?.length ||
-          files.some((file) => file.mention)
-        )
-          throw new Error(
-            "Remove prompt metadata, agent references, skills and file mentions before submitting.",
-          );
-        if (files.some((file) => file.source?.type === "uri"))
-          throw new Error(
-            "Replace URI-backed sources with inline text attachments.",
-          );
-
-        // All fields share one admission budget, including time spent in the queue.
-        const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
-        let remaining = MAX_INPUT_BYTES;
-        const fields: string[] = [];
-        const edits: ((value: string) => void)[] = [];
-        const styled: { index: number; plain: string }[] = [];
-        function reserve(text: string) {
-          remaining -= Buffer.byteLength(text) + (fields.length ? 1 : 0);
-          if (remaining < 0)
-            throw new Error("Reduce the prompt and its attachments to 8 MiB.");
-        }
-        function add(text: string, edit: (value: string) => void) {
-          reserve(text);
-          fields.push(text);
-          edits.push(edit);
-        }
-
-        add(prompt.text, (value) => {
-          prompt.text = value;
-        });
-        for (const file of files) {
-          if (file.name !== undefined)
-            add(file.name, (value) => {
-              file.name = value;
-            });
-          if (file.description !== undefined)
-            add(file.description, (value) => {
-              file.description = value;
-            });
-          const { text, plain } = inlineText(file.uri, remaining);
-          if (plain !== text) {
-            reserve(plain);
-            styled.push({ index: fields.length, plain });
-          }
-          add(text, (value) => {
-            file.uri = `data:text/plain;base64,${Buffer.from(value).toString("base64")}`;
-          });
-        }
-        // Keep the original fields adjacent for cross-field checks. A style
-        // change can split a secret that is visible in the rendered log.
-        const plainStart = fields.length;
-        for (const { plain } of styled) fields.push(plain);
-        const result = await scanner.screenFields(fields, {
-          timeoutMs: deadline - performance.now(),
-        });
-        if (result.kind === "failed")
-          throw new Error(
-            "GateGoblin could not screen the prompt. Check the attachments and scanner and retry.",
-          );
-        for (const [i, { index, plain }] of styled.entries()) {
-          const screenedPlain = result.fields[plainStart + i]!;
-          if (plain === screenedPlain) continue;
-          const raw = result.fields[index]!;
-          // Prefer the edited original when both scans agree. Never splice
-          // different findings from the two representations into one body.
-          if (raw === fields[index]) result.fields[index] = screenedPlain;
-          else if (unstyled(raw) !== screenedPlain)
-            result.fields[index] = "[REDACTED]";
-        }
-        for (const [i, edit] of edits.entries())
-          if (result.fields[i] !== fields[i]) edit(result.fields[i]!);
-      });
+      await ctx.session.hook("prompt", (event) => screenPrompt(event, scanner));
     } catch (error) {
       await scanner.close();
       throw error;
@@ -112,3 +31,90 @@ export default {
     return () => scanner.close();
   },
 } satisfies Plugin.Plugin;
+
+export async function screenPrompt(
+  { prompt, metadata }: Pick<SessionPrompt, "prompt" | "metadata">,
+  scanner: Pick<ReturnType<typeof createScanner>, "screenFields">,
+) {
+  // OpenCode stores the edited draft and resolves references after this hook.
+  const files = prompt.files ?? [];
+  if (files.length > MAX_ATTACHMENTS)
+    throw new Error(
+      `Reduce the prompt to at most ${MAX_ATTACHMENTS} inline text files.`,
+    );
+  if (
+    (metadata && Object.keys(metadata).length) ||
+    prompt.agents?.length ||
+    prompt.skills?.length ||
+    files.some((file) => file.mention)
+  )
+    throw new Error(
+      "Remove prompt metadata, agent references, skills and file mentions before submitting.",
+    );
+  if (files.some((file) => file.source?.type === "uri"))
+    throw new Error("Replace URI-backed sources with inline text attachments.");
+
+  // All fields share one admission budget, including time spent in the queue.
+  const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
+  let remaining = MAX_INPUT_BYTES;
+  const fields: string[] = [];
+  const edits: ((value: string) => void)[] = [];
+  const styled: { index: number; plain: string }[] = [];
+  function reserve(text: string) {
+    remaining -= Buffer.byteLength(text) + (fields.length ? 1 : 0);
+    if (remaining < 0)
+      throw new Error("Reduce the prompt and its attachments to 8 MiB.");
+  }
+  function add(text: string, edit: (value: string) => void) {
+    reserve(text);
+    fields.push(text);
+    edits.push(edit);
+  }
+
+  add(prompt.text, (value) => {
+    prompt.text = value;
+  });
+  for (const file of files) {
+    if (file.name !== undefined)
+      add(file.name, (value) => {
+        file.name = value;
+      });
+    if (file.description !== undefined)
+      add(file.description, (value) => {
+        file.description = value;
+      });
+    const { text, plain } = inlineText(file.uri, remaining);
+    if (plain !== text) {
+      reserve(plain);
+      styled.push({ index: fields.length, plain });
+    }
+    add(text, (value) => {
+      checkedText(value);
+      file.uri = `data:text/plain;base64,${Buffer.from(value).toString("base64")}`;
+    });
+  }
+  // Keep the original fields adjacent for cross-field checks. A style
+  // change can split a secret that is visible in the rendered log.
+  const plainStart = fields.length;
+  for (const { plain } of styled) fields.push(plain);
+  const result = await scanner.screenFields(fields, {
+    alternatePositions: styled.map(({ index }) => index),
+    timeoutMs: deadline - performance.now(),
+  });
+  if (result.kind === "failed")
+    throw new Error(
+      "GateGoblin could not screen the prompt. Check the attachments and scanner and retry.",
+    );
+  for (const [i, { index, plain }] of styled.entries()) {
+    const screenedPlain = result.fields[plainStart + i]!;
+    if (plain === screenedPlain) continue;
+    const raw = result.fields[index]!;
+    // Prefer the edited original when both scans agree. Never splice
+    // different findings from the two representations into one body.
+    if (raw === fields[index]) result.fields[index] = screenedPlain;
+    else if (unstyled(raw) !== screenedPlain)
+      result.fields[index] = "[REDACTED]";
+  }
+  for (const [i, edit] of edits.entries())
+    if (result.fields[i] !== fields[i]) edit(result.fields[i]!);
+}
