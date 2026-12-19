@@ -225,6 +225,7 @@ function decodeEscapes(text: string) {
 function requestViews(wire: string) {
   const encoded = new Map<string, unknown>();
   const fragments = new Map<string, string>();
+  const excerpts = new Map<string, string[]>();
   const numbers = new Set<number>();
   const groups: TextPart[][] = [];
   const runs: ReplyPart[][] = [];
@@ -253,16 +254,16 @@ function requestViews(wire: string) {
         },
         group,
       );
-      if (key === "content" || key === "output" || key === "summary")
-        group(
-          (item as unknown[]).filter(textBlock).map(({ text }) => ({ text })),
-        );
+      // A tool can serialize its text blocks without the output wrapper.
+      group(
+        (item as unknown[]).filter(textBlock).map(({ text }) => ({ text })),
+      );
     }
     decode(key);
     if (typeof item === "string") decode(item);
     return item;
   }
-  function decode(item: string) {
+  function decode(item: string, requireArray = false) {
     if (encoded.has(item)) return;
     if (!/^\s*[\[{"]/.test(item)) {
       inspectFragment(item);
@@ -274,6 +275,7 @@ function requestViews(wire: string) {
     try {
       inner = JSON.parse(item);
     } catch {
+      if (requireArray) throw new Error(refusal);
       inspectFragment(item);
       return;
     }
@@ -287,6 +289,29 @@ function requestViews(wire: string) {
   // Logs and parser excerpts can contain escaped text without being JSON
   // documents. Decode complete escapes for detection only.
   function inspectFragment(text: string) {
+    // A log prefix or a truncated wrapper can hide a transcript. Require one
+    // complete array covering its text fields rather than repairing JSON or
+    // repeatedly parsing successively shorter substrings.
+    if (excerpts.has(text)) return;
+    const start = text.search(/\[\s*\{/);
+    const fields = /"(?:content|text)"\s*:/g;
+    fields.lastIndex = start;
+    if (start >= 0 && fields.test(text) && fields.test(text)) {
+      const end = text.lastIndexOf("]") + 1;
+      if (end < fields.lastIndex) throw new Error(refusal);
+      fields.lastIndex = end;
+      if (fields.test(text)) throw new Error(refusal);
+      const array = text.slice(start, end);
+      decode(array, true);
+      // The JSON parser already decoded escapes inside the array. Only the
+      // surrounding log text still needs fragment decoding.
+      const before = text.slice(0, start),
+        after = text.slice(end);
+      excerpts.set(text, [before, array, after]);
+      decode(before);
+      decode(after);
+      return;
+    }
     if (text.includes("\\") && !fragments.has(text)) {
       remaining -= Buffer.byteLength(text);
       if (remaining < 0 || --values < 0) throw new Error(refusal);
@@ -320,11 +345,13 @@ function requestViews(wire: string) {
     runs,
     numeric,
     fragments,
+    excerpts,
     views: [
       value,
       ...encoded.values(),
       ...joined,
       ...new Set(fragments.values()),
+      ...new Set([...excerpts.values()].flat()),
       ...(numeric ? [numeric] : []),
     ],
   };
@@ -377,6 +404,7 @@ async function screenRequest(
     result,
     numeric,
     fragments,
+    excerpts,
   } = await scan(scanner, wire, deadline, signal);
   if (result.kind === "clean") return wire;
 
@@ -434,6 +462,13 @@ async function screenRequest(
           source.slice(source.lastIndexOf('"') + 1),
       );
     } else throw new Error(refusal);
+  }
+  for (const [source, parts] of excerpts) {
+    if (
+      parts.map((part) => edits.get(part) ?? part).join("") !==
+      (edits.get(source) ?? source)
+    )
+      throw new Error(refusal);
   }
   for (const [source, decoded] of fragments) {
     const expected = edits.get(decoded);
