@@ -521,7 +521,20 @@ test("HTTP replacements preserve transport options and cancellation", async () =
 
 for (const transport of ["http.request", "experimental.ws.send"]) {
   test(`${transport} delivers large JSON results and concurrent distinct rows`, async () => {
-    const { scanner, hooks, session } = requestHooks();
+    const passes: number[] = [];
+    const { scanner, hooks, session } = requestHooks({
+      launch(path) {
+        const helper = startHelper(path);
+        return {
+          ...helper,
+          async scan(input, reuse) {
+            const reply = await helper.scan(input, reuse);
+            if (typeof input !== "string") passes.push(reply.bytes.length);
+            return reply;
+          },
+        };
+      },
+    });
     try {
       await registerRequestScreening(session, scanner);
       const run = hooks.get(transport)!;
@@ -565,7 +578,8 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
                 ],
               },
         );
-        expect(Buffer.byteLength(wire)).toBeGreaterThan(
+        const wireBytes = Buffer.byteLength(wire);
+        expect(wireBytes).toBeGreaterThan(
           (rows === 3650 ? 2.52 : 2) * 1024 ** 2,
         );
         const expected = marked ? wire.replace(fixture, "[REDACTED]") : wire;
@@ -578,11 +592,20 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
             }),
           };
           await run(event);
-          return !event.response && (await event.request.text()) === expected;
+          if (event.response || (await event.request.text()) !== expected)
+            return false;
+        } else {
+          const event = { frame: wire };
+          await run(event);
+          if (event.frame !== expected) return false;
         }
-        const event = { frame: wire };
-        await run(event);
-        return event.frame === expected;
+        // The single marked requests run sequentially before the burst.
+        if (rows === 3650) {
+          expect(passes).toHaveLength(2);
+          expect(Math.max(...passes)).toBeLessThanOrEqual(3 * wireBytes);
+          passes.length = 0;
+        }
+        return true;
       }
       for (const format of ["compact", "file", "pretty", "multiline"] as const)
         expect(await deliver(3650, 0, true, format)).toBeTrue();

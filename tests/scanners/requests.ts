@@ -1,14 +1,14 @@
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { registerRequestScreening } from "../../src/adapters/opencode/requests.ts";
 import { createScanner } from "../../src/adapters/scanner/service.ts";
 import { startHelper } from "../../src/adapters/scanner/transport.ts";
 import { syntheticMarkers } from "../screening-corpus.ts";
 import { median, repetitions, warmups } from "./benchmark.ts";
-import { executable } from "./cli.ts";
+import { executable, versions } from "./cli.ts";
 
 const KiB = 1024;
-const sizes = {
+export const sizes = {
   plain: 512 * KiB,
   blocks: 512 * KiB,
   json: 3072,
@@ -16,26 +16,32 @@ const sizes = {
   history: 810,
   burst: 3072,
 };
-type Shape = keyof typeof sizes;
-type Route = "http" | "ws";
+export type Shape = keyof typeof sizes;
+export type Route = "http" | "ws";
 const probe = "short scan";
+const output = process.env.REQUEST_RESULTS;
+
+function report(row: Record<string, string | number | null>) {
+  console.log(...Object.values(row).map((value) => value ?? "-"));
+  if (output) appendFileSync(output, JSON.stringify(row) + "\n");
+}
 
 // Each case runs in its own client with one live child. Read its high-water
 // mark after the last trial, before closing the scanner.
 function helperPeakMiB() {
-  if (process.platform !== "linux") return "-";
+  if (process.platform !== "linux") return null;
   try {
     const child = readFileSync(
       `/proc/self/task/${process.pid}/children`,
       "utf8",
     ).trim();
-    if (!/^\d+$/.test(child)) return "-";
+    if (!/^\d+$/.test(child)) return null;
     const status = readFileSync(`/proc/${child}/status`, "utf8");
     const peak = /^VmHWM:\s+(\d+) kB$/m.exec(status);
-    return peak ? (Number(peak[1]) / KiB).toFixed(1) : "-";
+    return peak ? Number((Number(peak[1]) / KiB).toFixed(1)) : null;
   } catch {
     // Some kernels omit the per-task children file.
-    return "-";
+    return null;
   }
 }
 
@@ -104,10 +110,10 @@ function payload(route: Route, shape: Shape, size: number, token: string) {
   );
 }
 
-async function measure(
+export async function measure(
   route: Route,
   shape: Shape,
-  mode: "clean" | "marked" | "full" | "limit",
+  mode: "clean" | "marked" | "full" | "limit" | { capacity: number },
 ) {
   const width = shape === "burst" ? 5 : 1;
   const hooks = new Map<string, (event: unknown) => Promise<void>>();
@@ -209,7 +215,7 @@ async function measure(
           }),
         };
         await hooks.get("http.request")!(event);
-        if (event.response?.status === 403) return false;
+        if (event.response) return false;
         actual = await event.request.text();
       }
       if (actual !== expected) throw new Error("Incorrect delivery");
@@ -241,25 +247,56 @@ async function measure(
         if (await fits(mid)) low = mid;
         else high = mid;
       }
-      console.log(
+      report({
         route,
         shape,
-        "limit",
-        low,
-        Buffer.byteLength(payload(route, shape, low, "control")),
-      );
+        mode: "limit",
+        max_units: low,
+        max_wire_B: Buffer.byteLength(payload(route, shape, low, "control")),
+      });
       return;
     }
-    const body = payload(
-      route,
-      shape,
-      sizes[shape],
-      mode === "clean" ? "control" : syntheticMarkers[0],
-    );
-    const expected =
-      mode === "clean"
-        ? body
-        : payload(route, shape, sizes[shape], "[REDACTED]");
+    const size = sizes[shape];
+    function workload(units: number, marked: boolean) {
+      const body = payload(
+        route,
+        shape,
+        units,
+        marked ? syntheticMarkers[0] : "control",
+      );
+      const expected = marked
+        ? payload(route, shape, units, "[REDACTED]")
+        : body;
+      return { body, expected };
+    }
+    // Run all untimed checks for one shape on the same ready helper.
+    if (typeof mode === "object") {
+      measureFields = true;
+      async function trial(units: number, marked: boolean) {
+        const { body, expected } = workload(units, marked);
+        calls = bytes = reserved = reused = 0;
+        const results = await Promise.all(
+          Array.from({ length: width }, () => deliver(body, expected)),
+        );
+        if (!results.every(Boolean) || retries || failures)
+          throw new Error(
+            `Incomplete ${route} ${shape} delivery at ${units} units`,
+          );
+        return {
+          wire: Buffer.byteLength(body),
+          calls,
+          bytes,
+          reserved,
+          reused,
+        };
+      }
+      return {
+        clean: await trial(size, false),
+        marked: await trial(size, true),
+        largest: await trial(mode.capacity, false),
+      };
+    }
+    const { body, expected } = workload(size, mode !== "clean");
     const times: number[] = [];
     const shortTimes: number[] = [];
     const lateStarts: number[] = [];
@@ -298,45 +335,56 @@ async function measure(
       if (i >= 0) times.push(elapsed);
     }
     const p95 = (values: number[]) =>
-      values
-        .toSorted((a, b) => a - b)
-        [Math.ceil(0.95 * repetitions) - 1]!.toFixed(2);
-    console.log(
+      Number(
+        values
+          .toSorted((a, b) => a - b)
+          [Math.ceil(0.95 * repetitions) - 1]!.toFixed(2),
+      );
+    report({
       route,
       shape,
       mode,
-      Buffer.byteLength(body),
+      wire_B: Buffer.byteLength(body),
       width,
-      median(times).toFixed(2),
-      p95(times),
-      reserved,
-      calls / repetitions,
-      bytes / repetitions,
-      (process.resourceUsage().maxRSS / 1024).toFixed(1),
+      median_ms: Number(median(times).toFixed(2)),
+      p95_ms: p95(times),
+      reserved_B: reserved,
+      calls: calls / repetitions,
+      helper_input_B: bytes / repetitions,
+      Bun_peak_MiB: Number((process.resourceUsage().maxRSS / 1024).toFixed(1)),
       retries,
       refused,
       delayed,
-      reused,
-      p95(lateStarts),
-      p95(shortTimes),
-      helperPeakMiB(),
-    );
+      standalone_saved_B: reused,
+      timer_lag_p95_ms: p95(lateStarts),
+      short_wall_p95_ms: p95(shortTimes),
+      helper_peak_MiB: helperPeakMiB(),
+    });
+    return;
   } finally {
     await scanner.close();
   }
 }
 
-if (process.argv[2]) {
+if (import.meta.main && process.argv[2]) {
   await measure(
     process.argv[2] as Route,
     process.argv[3] as Shape,
     process.argv[4] as Parameters<typeof measure>[2],
   );
-} else {
-  console.log(process.platform, process.arch, cpus()[0]?.model, Bun.version, {
+} else if (import.meta.main) {
+  const metadata = {
+    revision: process.env.REQUEST_REVISION,
+    platform: process.platform,
+    arch: process.arch,
+    cpu: cpus()[0]?.model,
+    bun: Bun.version,
+    betterleaks: versions.betterleaks,
     warmups,
     repetitions,
-  });
+  };
+  console.log(metadata);
+  if (output) writeFileSync(output, JSON.stringify(metadata) + "\n");
   console.log(
     "route shape mode wire_B width median_ms p95_ms reserved_B calls helper_input_B Bun_peak_MiB retries refused delayed standalone_saved_B timer_lag_p95_ms short_wall_p95_ms helper_peak_MiB",
   );
