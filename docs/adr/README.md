@@ -24,3 +24,4 @@ and [template](../../.agents/skills/gategoblin-madr/template.md).
 | [0015](0015-scan-timing.md)    | accepted   | How do we measure delays behind other scans?   |
 | [0016](0016-finding-ranges.md) | accepted   | How do we preserve exact finding boundaries?   |
 | [0017](0017-tool-input.md)     | accepted   | Which tool arguments does GateGoblin screen?   |
+| [0018](0018-model-batches.md)  | proposed   | When does a model batch confirm field checks?  |

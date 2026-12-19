@@ -87,20 +87,30 @@ function payload(route: Route, shape: Shape, size: number, token: string) {
 async function measure(
   route: Route,
   shape: Shape,
-  mode: "clean" | "marked" | "limit",
+  mode: "clean" | "marked" | "full" | "limit",
 ) {
   const width = shape === "burst" ? 5 : 1;
   const hooks = new Map<string, (event: unknown) => Promise<void>>();
   let calls = 0,
     bytes = 0,
+    reused = 0,
     reserved = 0,
     retries = 0,
+    overloads = 0,
+    failures = 0,
     delayed = 0;
   const scanner = createScanner({
     binary: executable("GATEGOBLIN_TEST_SCANNER"),
     diagnostics: {
       record(t) {
         if (t.attempts === 2) retries++;
+        if (t.outcome === "overloaded") overloads++;
+        else if (
+          t.outcome !== "clean" &&
+          t.outcome !== "redacted" &&
+          t.outcome !== "field-limit"
+        )
+          failures++;
         if (t.fieldsScanned === 1 && t.largestBlockerMs >= 25) delayed++;
       },
     },
@@ -108,12 +118,16 @@ async function measure(
       const helper = startHelper(path);
       return {
         ...helper,
-        scan(input, sizes) {
+        async scan(input, reuse) {
+          const reply = await helper.scan(input, reuse);
           if (input !== probe) {
             calls++;
-            bytes += Buffer.byteLength(input);
+            bytes += reply.bytes.length;
+            if (reuse && typeof input !== "string")
+              for (const field of input)
+                if (reuse.has(field)) reused += Buffer.byteLength(field);
           }
-          return helper.scan(input, sizes);
+          return reply;
         },
       };
     },
@@ -130,7 +144,17 @@ async function measure(
       {
         ...scanner,
         async screenRequestFields(fields, options) {
-          const result = await scanner.screenRequestFields(fields, options);
+          // The same marked workload, with a fresh standalone scan of every
+          // field, isolates reuse from changes in framing and allocation.
+          const result = await scanner.screenRequestFields(
+            fields,
+            mode === "full" && options?.verify
+              ? {
+                  timeoutMs: options.timeoutMs!,
+                  ...(options.signal && { signal: options.signal }),
+                }
+              : options,
+          );
           if (result.kind !== "failed")
             reserved += fields.reduce(
               (n, field) => n + Buffer.byteLength(field) + 1,
@@ -185,7 +209,8 @@ async function measure(
         const results = await Promise.all(
           Array.from({ length: width }, () => deliver(wire, wire)),
         );
-        if (retries) throw new Error("Unexpected retry in capacity probe");
+        if (retries || failures)
+          throw new Error("Scanner error in capacity probe");
         return results.every(Boolean);
       }
       if (!(await fits(low)) || (await fits(high)))
@@ -208,17 +233,19 @@ async function measure(
       route,
       shape,
       sizes[shape],
-      mode === "marked" ? syntheticMarkers[0] : "control",
+      mode === "clean" ? "control" : syntheticMarkers[0],
     );
     const expected =
-      mode === "marked"
-        ? payload(route, shape, sizes[shape], "[REDACTED]")
-        : body;
+      mode === "clean"
+        ? body
+        : payload(route, shape, sizes[shape], "[REDACTED]");
     const times: number[] = [];
     let refused = 0;
     for (let i = -warmups; i < repetitions; i++) {
-      if (i === 0) calls = bytes = reserved = retries = delayed = refused = 0;
+      if (i === 0)
+        calls = bytes = reused = reserved = retries = delayed = refused = 0;
       const start = performance.now();
+      const before = overloads;
       const short = Bun.sleep(1).then(() => scanner.screen("content", [probe]));
       const results = await Promise.all(
         Array.from({ length: width }, () => deliver(body, expected)),
@@ -227,7 +254,10 @@ async function measure(
       const reply = await short;
       if (reply.kind !== "clean" || reply.text !== probe)
         throw new Error("Short scan failed");
-      refused += results.filter((ok) => !ok).length;
+      const missing = results.filter((ok) => !ok).length;
+      if (failures || missing !== overloads - before || missing === width)
+        throw new Error("Unexpected delivery failure");
+      refused += missing;
       if (i >= 0) times.push(elapsed);
     }
     const p95 = times.toSorted((a, b) => a - b)[
@@ -248,9 +278,8 @@ async function measure(
       retries,
       refused,
       delayed,
+      reused / repetitions,
     );
-    if (refused > (width - 1) * repetitions)
-      throw new Error("Missing deliveries");
   } finally {
     await scanner.close();
   }
@@ -268,12 +297,12 @@ if (process.argv[2]) {
     repetitions,
   });
   console.log(
-    "route shape mode wire_B width median_ms p95_ms reserved_B calls helper_input_B Bun_peak_MiB retries refused delayed",
+    "route shape mode wire_B width median_ms p95_ms reserved_B calls helper_input_B Bun_peak_MiB retries refused delayed standalone_saved_B",
   );
   console.log("route shape limit max_units max_wire_B");
   for (const shape of Object.keys(sizes))
     for (const route of ["http", "ws"])
-      for (const mode of ["clean", "marked", "limit"]) {
+      for (const mode of ["clean", "full", "marked", "limit"]) {
         const child = Bun.spawn(
           [
             process.execPath,

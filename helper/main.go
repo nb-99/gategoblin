@@ -17,9 +17,10 @@ const (
 	maxFrameBytes = 8 << 20
 	maxSpans      = 65536
 	// A batch carries a table of field lengths before the LF-joined input.
-	batchFlag     = 1 << 31
-	maxFields     = 4096
-	rejectedBatch = 0xffffffff
+	batchFlag       = 1 << 31
+	reuseStandalone = 1 << 31
+	maxFields       = 4096
+	rejectedBatch   = 0xffffffff
 )
 
 var (
@@ -137,7 +138,8 @@ func scanFields(r *redact.Redactor, input string, sizes []uint32) ([]scan.Span, 
 	var individual []scan.Span
 	overflow := false
 	start := 0
-	for i, size := range sizes {
+	for i, encoded := range sizes {
+		size := encoded &^ reuseStandalone
 		end := start + int(size)
 		if i+1 == len(sizes) {
 			if end != len(input) {
@@ -146,7 +148,9 @@ func scanFields(r *redact.Redactor, input string, sizes []uint32) ([]scan.Span, 
 		} else if end >= len(input) || input[end] != '\n' {
 			return nil, false, errInvalidBatch
 		}
-		if size > 0 {
+		// The client can prove an unchanged standalone check was empty.
+		// The complete joined scan below still checks contextual repeats.
+		if size > 0 && encoded&reuseStandalone == 0 {
 			spans, err := r.Spans(input[start:end])
 			if err != nil {
 				return nil, false, err

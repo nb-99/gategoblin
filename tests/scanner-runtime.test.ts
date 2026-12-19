@@ -35,7 +35,9 @@ import { patterns } from "./scanners/patterns.ts";
 const binary = executable("GATEGOBLIN_TEST_SCANNER");
 const [fixture, other, multiline] = syntheticMarkers;
 
-function requestHooks() {
+function requestHooks(
+  options: Pick<Parameters<typeof createScanner>[0], "launch" | "trust"> = {},
+) {
   type Session = Parameters<typeof registerRequestScreening>[0];
   const hooks = new Map<string, (event: unknown) => Promise<void>>();
   const session = {
@@ -43,7 +45,11 @@ function requestHooks() {
       hooks.set(name, fn);
     },
   };
-  const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
+  const scanner = createScanner({
+    binary,
+    diagnostics: createDiagnostics(),
+    ...options,
+  });
   return { scanner, hooks, session: session as Session };
 }
 
@@ -139,6 +145,121 @@ test("request hooks preserve clean bytes and withhold lossy or unverifiable payl
       expect(event.response?.status).toBe(403);
       expect((await event.response!.text()).includes(fixture)).toBeFalse();
     }
+  } finally {
+    await scanner.close();
+  }
+});
+
+test("verification reuses empty checks once, then retries and replays with full checks", async () => {
+  const reused: boolean[] = [];
+  const { scanner, hooks, session } = requestHooks({
+    launch(path) {
+      const helper = startHelper(path);
+      return {
+        ...helper,
+        async scan(input, reuse) {
+          if (typeof input !== "string") {
+            reused.push(input.some((field) => reuse?.has(field)));
+            if (reused.length === 2)
+              throw new Error("Verification interrupted");
+          }
+          return helper.scan(input, reuse);
+        },
+      };
+    },
+  });
+  try {
+    await registerRequestScreening(session, scanner);
+    const send = hooks.get("experimental.ws.send")!;
+    const body = (text: string) =>
+      JSON.stringify({
+        input: [
+          { role: "user", content: "Read café.txt" },
+          { role: "assistant", content: text },
+        ],
+      });
+    for (let i = 0; i < 2; i++) {
+      const event = { frame: body(fixture) };
+      await send(event);
+      expect(event.frame === body("[REDACTED]")).toBeTrue();
+    }
+    expect(reused).toEqual([false, true, false, false, true]);
+  } finally {
+    await scanner.close();
+  }
+});
+
+test("verification checks current trust and joined repeats even for unchanged fields", async () => {
+  const verified = new Map([["A", new Set([fixture])]]);
+  const token = createHash("sha256")
+    .update("example-16")
+    .digest("base64url")
+    .slice(0, 24);
+  const diagnostics = createDiagnostics();
+  const scanner = createScanner({
+    binary,
+    diagnostics,
+    trust: { repository: "A", verified },
+  });
+  try {
+    const first = await scanner.screenRequestFields([token, fixture, other]);
+    expect(first.kind).toBe("redacted");
+    const verification = scanner.screenRequestFields(
+      [token, fixture, `token = "${token}"`],
+      { verify: first },
+    );
+    verified.clear();
+    const result = await verification;
+    expect(
+      result.kind !== "failed" &&
+        isDeepStrictEqual(result.fields, [
+          "[REDACTED]",
+          "[REDACTED]",
+          'token = "[REDACTED]"',
+        ]),
+    ).toBeTrue();
+    expect(diagnostics.snapshot().map((t) => t.fieldsScanned)).toEqual([3, 2]);
+  } finally {
+    await scanner.close();
+  }
+});
+
+test("a fixture revoked during verification cannot reach the provider", async () => {
+  const verified = new Map([["A", new Set([fixture])]]);
+  let revoke = false;
+  const { scanner, hooks, session } = requestHooks({
+    trust: { repository: "A", verified },
+    launch(path) {
+      const helper = startHelper(path);
+      return {
+        ...helper,
+        async scan(input, reuse) {
+          const reply = await helper.scan(input, reuse);
+          if (
+            revoke &&
+            typeof input !== "string" &&
+            input.includes("[REDACTED]")
+          )
+            verified.clear();
+          return reply;
+        },
+      };
+    },
+  });
+  try {
+    await registerRequestScreening(session, scanner);
+    const send = hooks.get("experimental.ws.send")!;
+    const frame = JSON.stringify({ input: fixture, metadata: { note: other } });
+    const allowed = { frame };
+    await send(allowed);
+    expect(allowed.frame === frame.replace(other, "[REDACTED]")).toBeTrue();
+    revoke = true;
+    const refused = await send({ frame }).catch((error: unknown) => error);
+    expect(verified.size).toBe(0);
+    expect(
+      refused instanceof Error &&
+        refused.message.startsWith("GateGoblin could not verify"),
+    ).toBeTrue();
   } finally {
     await scanner.close();
   }

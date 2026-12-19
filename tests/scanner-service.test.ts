@@ -48,6 +48,7 @@ function rig(
       let count = 0;
       return {
         scan(input) {
+          if (typeof input !== "string") input = input.join("\n");
           if (++count === 1)
             return Promise.resolve(
               findings(input, mode === "miss" ? [] : [[8, input.length - 1]]),
@@ -194,6 +195,25 @@ test("invalid later fields and oversized batches never start a scan", async () =
     [0, 0],
   ]);
   expect(r.events.at(-1)?.outcome).toBe("field-limit");
+});
+
+test("interrupted model batches report no unconfirmed fields and preserve waiting callers", async () => {
+  await using r = rig();
+  const batch = r.scanner.screenRequestFields(["context", "prompt", "wire"]);
+  const next = r.scan("next");
+  await r.advance(0);
+  for (let i = 0; i < 2; i++) {
+    expect(r.calls.at(-1)!.input).toBe("context\nprompt\nwire");
+    r.calls.at(-1)!.reply.reject(new Error("Incomplete reply"));
+    await r.advance(100);
+  }
+  expect((await batch).kind).toBe("failed");
+  await r.complete(1);
+  expect(await next).toEqual({ kind: "clean", text: "next" });
+  expect(r.events).toMatchObject([
+    { attempts: 2, fieldsScanned: 0 },
+    { attempts: 1, fieldsScanned: 1 },
+  ]);
 });
 
 test("a batch holds one FIFO turn and retries every field together", async () => {
