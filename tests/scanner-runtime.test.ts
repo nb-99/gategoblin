@@ -883,6 +883,29 @@ test("tool snapshots bound repeated values, distinct fields and serialized bytes
   expect(jsonSnapshot("é", 6)).toBeUndefined();
 });
 
+test("only terminal snapshots can discard private object properties and normalize dictionaries", () => {
+  const visible = { status: "ready" };
+  const dictionary = { ...visible };
+  Object.setPrototypeOf(dictionary, null);
+  for (const metadata of [
+    dictionary,
+    { ...visible, [Symbol("trace")]: "private" },
+    Object.defineProperty({ ...visible }, "internal", { value: "private" }),
+  ]) {
+    expect(jsonSnapshot(metadata)).toBeUndefined();
+    const copy = jsonSnapshot(
+      metadata,
+      1024,
+      100,
+      undefined,
+      "terminal",
+    )!.value;
+    expect(copy).toEqual(visible);
+    expect(Reflect.ownKeys(copy)).toEqual(["status"]);
+    expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+  }
+});
+
 test("tool snapshots refuse dynamic properties and iterators without invoking them", () => {
   let reads = 0;
   const getter = {
