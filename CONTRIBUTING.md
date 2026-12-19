@@ -411,16 +411,15 @@ A fresh request in the same session can succeed after recovery.
 
 Use UTF-8 JSON as serialized by `JSON.stringify`. The scanner checks the exact
 serialization and the structured context. It decodes embedded JSON objects,
-arrays and string literals in both keys and values. It joins text blocks
-in arrays, including bare arrays returned by tools. In log text, an array
-starting with an object and containing at least two `content` or `text`
-fields must be identifiable as one complete JSON array. GateGoblin withholds
-ambiguous or truncated arrays. It does not reconstruct arbitrary log formats.
+arrays and string literals in both keys and values. GateGoblin screens logs,
+source code and embedded documents as data. It does not reassemble secrets
+split across records inside those documents.
 
-It joins consecutive assistant messages in Chat Completions and Responses.
-It checks Responses replies both with and without reasoning summaries.
-User messages and tool calls end the run. A single match spanning commentary
-and the final answer gets a replacement in each affected item.
+Only the provider's `messages` or `input` list defines a conversation.
+GateGoblin joins text blocks within a message, tool output or reasoning
+summary. It checks consecutive assistant replies with and without reasoning
+summaries. User messages and tool calls end the run. A single match spanning
+assistant blocks gets a replacement in each affected block.
 
 GateGoblin withholds requests with duplicate or flagged object keys, ambiguous
 edits or flagged protocol identifiers such as model names, function names,
