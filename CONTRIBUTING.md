@@ -477,7 +477,7 @@ See [#52](https://github.com/nb-99/gategoblin/issues/52)
 for measurements before the separate serialization check.
 
 Treat other providers, non-text inputs, URLs, headers, later edits and
-requests outside primary turns as unsupported.
+unverified [auxiliary calls](#auxiliary-model-calls) as unsupported.
 
 In a separate installed probe on 2.5.0 and 2.6.4, a refused WebSocket
 handshake led to one HTTP `/v1/responses` request. Both hosts sent the
@@ -489,6 +489,36 @@ through `experimental.step`. With either plugin order, the reminder bypasses
 prompt admission and remains in local history. Both transports redact the
 marker before delivery, including on retry. This test does not change the
 pinned host.
+
+### Auxiliary model calls
+
+Do not send unscreened content through `ctx.experimental.generate.text`.
+On OpenCode 2.5.0 and 2.6.4, this stateless call skipped the session
+`generate`, `model.request` and `http.request` hooks. The loopback provider
+received the synthetic marker unchanged. Plugins that use this API need
+their own screening before transmission. This includes any future
+[permission reviewer](https://github.com/nb-99/gategoblin/issues/19).
+
+Run `nix develop --offline -c bun test tests/host/auxiliary.test.ts` for
+[#21](https://github.com/nb-99/gategoblin/issues/21). Set `OPENCODE_TEST_HOST_26`
+as above to include 2.6.4. On macOS arm64, the [installed test](tests/host/auxiliary.test.ts)
+verified these paths on both versions:
+
+- Automatic titles, manual compaction and `session.generate` ran their
+  respective `title`, `compaction` and `generate` hooks, then `model.request`
+  and `http.request`. All three used HTTP, even with WebSocket selected for
+  OpenAI Responses. The provider received benign text with the markers redacted.
+- The first turn after compaction reused the stored summary. On 2.6.4 it also
+  included an `experimental.step` reminder. The provider received both with
+  their markers redacted.
+- A nested session created with `parentID` ran two levels below the root.
+  Its request and the parent turn that reused its reply carried redacted
+  text. These turns and the post-compaction turn used HTTP for Chat
+  Completions and WebSocket for Responses.
+
+The original summary and nested reply remained in local history. These
+checks do not establish coverage for background compaction, the `subagent`
+tool itself, stateless modalities such as transcription, or reviewer calls.
 
 ## Prepare a release
 

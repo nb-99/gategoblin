@@ -122,9 +122,17 @@ type Api = (
   deadline?: AbortSignal,
 ) => Promise<unknown>;
 
-export async function createSession(api: Api) {
+export async function createSession(
+  api: Api,
+  {
+    title = "Fixture",
+    parent,
+  }: { title?: string | null; parent?: string } = {},
+) {
+  const parentID = parent?.slice("session/".length);
   const created = await api("session", {
-    title: "Fixture",
+    title: title ?? undefined,
+    parentID,
     model: { providerID: "fixture", id: "chat" },
   });
   if (
@@ -133,6 +141,8 @@ export async function createSession(api: Api) {
     typeof created.data.id !== "string"
   )
     throw new Error("Session missing");
+  if (parent && created.data.parentID !== parentID)
+    throw new Error("Unexpected session parent");
   return `session/${created.data.id}`;
 }
 
