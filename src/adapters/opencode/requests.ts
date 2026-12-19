@@ -11,11 +11,13 @@ type Scanner = Pick<
 const refusal =
   "GateGoblin could not verify the model request. Check the scanner and reduce the request.";
 
-type Readers = { active: number; bytes: number };
-
 // Read the actual body, not a declared Content-Length. A preceding plugin can
 // supply a stream. Reject malformed UTF-8 rather than scanning replacement text.
-async function readBody(request: Request, deadline: number, readers: Readers) {
+async function readBody(
+  request: Request,
+  deadline: number,
+  reserve: (bytes: number) => void,
+) {
   if (
     request.method !== "POST" ||
     !request.body ||
@@ -27,13 +29,8 @@ async function readBody(request: Request, deadline: number, readers: Readers) {
     throw new Error(refusal);
   const { signal } = request;
   signal.throwIfAborted();
-  if (readers.active >= 32) {
-    void request.body.cancel().catch(() => {});
-    throw new Error(refusal);
-  }
   const reader = request.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  let remaining = MAX_INPUT_BYTES;
   let text = "";
   let cancelled = false;
   const cancel = () => {
@@ -42,24 +39,15 @@ async function readBody(request: Request, deadline: number, readers: Readers) {
   };
   signal.addEventListener("abort", cancel, { once: true });
   const timer = setTimeout(cancel, deadline - performance.now());
-  readers.active++;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (cancelled || performance.now() >= deadline) throw new Error(refusal);
       if (done) return text + decoder.decode();
-      if (
-        value.byteLength > remaining ||
-        readers.bytes + value.byteLength > 32 * 1024 * 1024
-      )
-        throw new Error(refusal);
-      readers.bytes += value.byteLength;
-      remaining -= value.byteLength;
+      reserve(value.byteLength);
       text += decoder.decode(value, { stream: true });
     }
   } finally {
-    readers.active--;
-    readers.bytes -= MAX_INPUT_BYTES - remaining;
     clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
     cancel();
@@ -218,6 +206,19 @@ function memberCount(json: string) {
   return count;
 }
 
+// Both texts describe the same parsed document. JSON.stringify preserves
+// literal spaces inside strings. Only formatting can add whitespace without
+// also changing a non-whitespace character (such as an escape or a digit).
+function sameSpelling(source: string, canonical: string) {
+  if (source.trim() === canonical) return true;
+  let next = 0;
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === canonical[next]) next++;
+    else if (source.charCodeAt(i) > 32) return false;
+  }
+  return next === canonical.length;
+}
+
 function decodeEscapes(text: string) {
   return text.replace(
     /\\(?:["\\/bfnrt]|u[\da-fA-F]{4})/g,
@@ -228,27 +229,62 @@ function decodeEscapes(text: string) {
 // Tool-call history can contain a JSON string inside another JSON string.
 // Keep the wire representation and its decoded views in the same scan so
 // contextual hits also cover copies elsewhere in the request.
-function requestViews(wire: string) {
-  const encoded = new Map<string, unknown>();
+function prepare(scanner: Scanner, wire: string) {
+  if (wire.length > MAX_INPUT_BYTES) throw new Error(refusal);
+  let budget = MAX_INPUT_BYTES - Buffer.byteLength(wire);
+  if (budget < 0) throw new Error(refusal);
+  const strings = new Set<string>();
+  const encoded = new Map<string, { doc: unknown; canonical: boolean }>();
+  const formatted: unknown[] = [];
   const fragments = new Map<string, string>();
   const numbers = new Set<number>();
-  let remaining = MAX_INPUT_BYTES;
-  let values = MAX_JSON_VALUES;
-  function inspect(key: string, item: unknown): unknown {
+  let values = MAX_JSON_VALUES - 1; // Reserve the container of all views.
+
+  // Only JSON.parse results enter this walk. Unlike tool inputs they cannot
+  // supply getters, custom iterators or proxies, and need no defensive copy.
+  function inspect(item: unknown, inContext = false) {
     if (--values < 0) throw new Error(refusal);
-    if (typeof item === "number") numbers.add(item);
-    decode(key);
-    if (typeof item === "string") decode(item);
-    return item;
+    if (typeof item === "number") {
+      if (!Number.isFinite(item)) throw new Error(refusal);
+      numbers.add(item);
+    } else if (typeof item === "string") decode(item);
+    else if (Array.isArray(item)) {
+      for (const child of item as unknown[]) inspect(child, inContext);
+    } else if (isRecord(item)) {
+      for (const key of Object.keys(item)) {
+        decode(key);
+        const child = item[key];
+        // JSON escapes hide real line breaks between an assignment and its
+        // value. Restore the pair without formatting unrelated siblings.
+        if (
+          !inContext &&
+          typeof child === "string" &&
+          /^[ \t]*[\r\n]/.test(child)
+        )
+          formatted.push({ [key]: child });
+        inspect(child, inContext);
+      }
+    }
   }
+
+  function reserve(text: string) {
+    // The wire occupies the last slot. Each earlier field needs one LF.
+    if (strings.size >= MAX_REQUEST_FIELDS - 1) {
+      scanner.recordFieldLimit();
+      throw new Error(refusal);
+    }
+    budget -= Buffer.byteLength(text) + 1;
+    if (budget < 0) throw new Error(refusal);
+  }
+
   function decode(item: string) {
-    if (encoded.has(item)) return;
+    if (!item || strings.has(item)) return;
+    reserve(item);
+    strings.add(item);
     if (!/^\s*[\[{"]/.test(item)) {
       inspectFragment(item);
       return;
     }
-    remaining -= Buffer.byteLength(item);
-    if (remaining < 0) throw new Error(refusal);
     let inner: unknown;
     try {
       inner = JSON.parse(item);
@@ -258,17 +294,21 @@ function requestViews(wire: string) {
     }
     // Traverse parsed JSON only. A parse failure in an outer text fragment
     // must not swallow a budget failure from an inner document.
-    const canonical = JSON.stringify(inner, inspect);
-    if (canonical !== item && memberCount(item) !== memberCount(canonical))
-      throw new Error(refusal);
-    encoded.set(item, inner);
+    const canonical = JSON.stringify(inner);
+    const format = canonical !== item && !sameSpelling(item, canonical);
+    if (format) {
+      if (memberCount(item) !== memberCount(canonical))
+        throw new Error(refusal);
+      formatted.push(inner);
+    }
+    inspect(inner, format);
+    encoded.set(item, { doc: inner, canonical: canonical === item });
   }
   // Logs and parser excerpts can contain escaped text without being JSON
   // documents. Decode complete escapes for detection only.
   function inspectFragment(text: string) {
-    if (text.includes("\\") && !fragments.has(text)) {
-      remaining -= Buffer.byteLength(text);
-      if (remaining < 0 || --values < 0) throw new Error(refusal);
+    if (text.includes("\\")) {
+      if (--values < 0) throw new Error(refusal);
       const decoded = decodeEscapes(text);
       if (decoded === text) return;
       fragments.set(text, decoded);
@@ -278,13 +318,33 @@ function requestViews(wire: string) {
   const value: unknown = JSON.parse(wire);
   // Both native drivers serialize with JSON.stringify. Reject lossy parses
   // (such as duplicate keys) before relying on the decoded representation.
-  if (!isRecord(value) || JSON.stringify(value, inspect) !== wire)
+  if (!isRecord(value) || JSON.stringify(value) !== wire)
     throw new Error(refusal);
+  inspect(value);
   const { runs, groups, joined } = providerText(value);
-  for (const text of joined) decode(text);
+  for (const text of joined) inspect(text);
   // Keep contextual repeats in numeric literals visible even after their
   // assignment is removed. Never replace a JSON number with a string.
   const numeric = [...numbers].join("\n");
+  if (numeric) inspect(numeric);
+  // The wire and embedded JSON strings already provide structured context.
+  // Noncanonical sources may hide a decoded assignment behind escaped keys.
+  const originalFields = [...strings];
+  // A literal surrogate escape in sample code need not represent a Unicode
+  // scalar. Normalize only scanner fields, never the original wire text.
+  const fields = originalFields.map((field) => field.toWellFormed());
+  if (formatted.length) {
+    const context = jsonSnapshot(
+      formatted,
+      MAX_INPUT_BYTES,
+      MAX_REQUEST_FIELDS,
+      scanner.recordFieldLimit,
+    )?.fields[0];
+    if (!context) throw new Error(refusal);
+    reserve(context);
+    fields.push(context);
+  }
+  fields.push(wire);
   return {
     value,
     encoded,
@@ -292,35 +352,9 @@ function requestViews(wire: string) {
     runs,
     numeric,
     fragments,
-    views: [
-      value,
-      ...encoded.values(),
-      ...joined,
-      ...new Set(fragments.values()),
-      ...(numeric ? [numeric] : []),
-    ],
+    fields,
+    originalFields,
   };
-}
-
-function prepare(scanner: Scanner, wire: string) {
-  if (wire.length > MAX_INPUT_BYTES) throw new Error(refusal);
-  const wireBytes = Buffer.byteLength(wire);
-  if (wireBytes > MAX_INPUT_BYTES) throw new Error(refusal);
-  const { views, ...request } = requestViews(wire);
-  // JSON escapes can form a token that is absent from every decoded field.
-  // Reserve a separate field and its LF without escaping the wire again.
-  const snapshot = jsonSnapshot(
-    views,
-    MAX_INPUT_BYTES - wireBytes - 1,
-    MAX_REQUEST_FIELDS - 1,
-    scanner.recordFieldLimit,
-  );
-  if (!snapshot) throw new Error(refusal);
-  // A literal surrogate escape in sample code need not represent a Unicode
-  // scalar. Normalize only scanner fields, never the original wire text.
-  const fields = snapshot.fields.map((field) => field.toWellFormed());
-  fields.push(wire);
-  return { ...request, fields, originalFields: snapshot.fields };
 }
 
 async function rewrite(
@@ -341,7 +375,7 @@ async function rewrite(
   // Only edit string values. An affected key or a context-only finding that
   // cannot be mapped back safely must not survive the final verification.
   const edits = new Map<string, string>();
-  for (let i = 1; i < originalFields.length; i++)
+  for (let i = 0; i < originalFields.length; i++)
     if (fields[i] !== result.fields[i]) {
       if (fields[i] !== originalFields[i]) throw new Error(refusal);
       edits.set(fields[i]!, result.fields[i]!);
@@ -367,8 +401,7 @@ async function rewrite(
     return edits.get(item);
   }
   // Inner documents were collected first. Re-escape only changed values.
-  for (const [source, doc] of request.encoded) {
-    const original = JSON.stringify(doc);
+  for (const [source, { doc, canonical }] of request.encoded) {
     // An id in a quoted example or historical argument is not a call ID.
     const next = JSON.stringify(doc, (key, item: unknown) =>
       replace(key, item, false),
@@ -380,8 +413,8 @@ async function rewrite(
       if (JSON.stringify(JSON.parse(raw)) !== next) throw new Error(refusal);
       continue;
     }
-    if (original === next) continue;
-    if (original === source) edits.set(source, next);
+    if ((canonical ? source : JSON.stringify(doc)) === next) continue;
+    if (canonical) edits.set(source, next);
     else if (typeof doc === "string") {
       // Preserve whitespace around the literal. Its escapes may be the very
       // reason the scanner could only edit the decoded text.
@@ -462,7 +495,7 @@ async function rewrite(
 async function screenRequest(
   scanner: Scanner,
   wire: string,
-  deadline = performance.now() + DEFAULT_TIMEOUT_MS,
+  deadline: number,
   signal?: AbortSignal,
 ) {
   // Release the original parse tree before building the verification views.
@@ -481,24 +514,75 @@ async function screenRequest(
   return screened;
 }
 
+// Read streams concurrently. Hold the slot from complete input through
+// verification, so a stalled reader never takes the slot.
+function requestQueue(scanner: Scanner) {
+  let count = 0,
+    bytes = 0;
+  const ready = new Set<() => void>();
+
+  return async (input: Request | string) => {
+    const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
+    const signal = typeof input === "string" ? undefined : input.signal;
+    if (count >= 32) {
+      if (typeof input !== "string") void input.body?.cancel().catch(() => {});
+      throw new Error(refusal);
+    }
+    count++;
+    let held = 0;
+    function reserve(size: number) {
+      if (held + size > MAX_INPUT_BYTES || bytes + size > 32 * 1024 * 1024)
+        throw new Error(refusal);
+      held += size;
+      bytes += size;
+    }
+    const turn = Promise.withResolvers<void>();
+    try {
+      let wire: string;
+      if (typeof input === "string") {
+        reserve(Buffer.byteLength(input));
+        wire = input;
+      } else wire = await readBody(input, deadline, reserve);
+
+      signal?.throwIfAborted();
+      ready.add(turn.resolve);
+      if (ready.size > 1) {
+        const cancel = () => turn.reject(new Error(refusal));
+        const timer = setTimeout(cancel, deadline - performance.now());
+        signal?.addEventListener("abort", cancel, { once: true });
+        try {
+          await turn.promise;
+        } finally {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", cancel);
+        }
+      }
+      signal?.throwIfAborted();
+      if (performance.now() >= deadline) throw new Error(refusal);
+      const screened = await screenRequest(scanner, wire, deadline, signal);
+      if (performance.now() >= deadline) throw new Error(refusal);
+      return screened;
+    } finally {
+      count--;
+      bytes -= held;
+      const active = ready.values().next().value === turn.resolve;
+      ready.delete(turn.resolve);
+      if (active) ready.values().next().value?.();
+    }
+  };
+}
+
 export async function registerRequestScreening(
   session: Plugin.Context["session"],
   scanner: Scanner,
 ) {
-  // Streams can stall before submitting any work to the scanner FIFO.
-  const readers = { active: 0, bytes: 0 };
+  const screen = requestQueue(scanner);
   await session.hook("http.request", async (event) => {
-    const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
     try {
       const { request } = event;
       const headers = new Headers(request.headers);
       headers.delete("content-length");
-      const body = await screenRequest(
-        scanner,
-        await readBody(request, deadline, readers),
-        deadline,
-        request.signal,
-      );
+      const body = await screen(request);
       request.signal.throwIfAborted();
       event.request = new Request(request, { headers, body });
     } catch {
@@ -511,7 +595,7 @@ export async function registerRequestScreening(
   });
   await session.hook("experimental.ws.send", async (event) => {
     try {
-      event.frame = await screenRequest(scanner, event.frame);
+      event.frame = await screen(event.frame);
     } catch {
       throw new Error(refusal);
     }

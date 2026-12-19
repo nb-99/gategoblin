@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { registerRequestScreening } from "../../src/adapters/opencode/requests.ts";
 import { createScanner } from "../../src/adapters/scanner/service.ts";
@@ -18,6 +19,25 @@ const sizes = {
 type Shape = keyof typeof sizes;
 type Route = "http" | "ws";
 const probe = "short scan";
+
+// Each case runs in its own client with one live child. Read its high-water
+// mark after the last trial, before closing the scanner.
+function helperPeakMiB() {
+  if (process.platform !== "linux") return "-";
+  try {
+    const child = readFileSync(
+      `/proc/self/task/${process.pid}/children`,
+      "utf8",
+    ).trim();
+    if (!/^\d+$/.test(child)) return "-";
+    const status = readFileSync(`/proc/${child}/status`, "utf8");
+    const peak = /^VmHWM:\s+(\d+) kB$/m.exec(status);
+    return peak ? (Number(peak[1]) / KiB).toFixed(1) : "-";
+  } catch {
+    // Some kernels omit the per-task children file.
+    return "-";
+  }
+}
 
 // Vary only the ASCII filler length, row count or number of complete reads. Put
 // the marker in a separate instruction so large unchanged fields recur.
@@ -241,6 +261,8 @@ async function measure(
         ? body
         : payload(route, shape, sizes[shape], "[REDACTED]");
     const times: number[] = [];
+    const shortTimes: number[] = [];
+    const lateStarts: number[] = [];
     let refused = 0;
     let expectedMissing = 0;
     for (let i = -warmups; i < repetitions; i++) {
@@ -250,7 +272,15 @@ async function measure(
       if (i === 0) calls = bytes = retries = delayed = refused = 0;
       const start = performance.now();
       const before = overloads;
-      const short = Bun.sleep(1).then(() => scanner.screen("content", [probe]));
+      const short = Bun.sleep(1).then(async () => {
+        const submitted = performance.now();
+        const reply = await scanner.screen("content", [probe]);
+        if (i >= 0) {
+          lateStarts.push(Math.max(0, submitted - start - 1));
+          shortTimes.push(performance.now() - start);
+        }
+        return reply;
+      });
       const results = await Promise.all(
         Array.from({ length: width }, () => deliver(body, expected)),
       );
@@ -267,9 +297,10 @@ async function measure(
       refused += missing;
       if (i >= 0) times.push(elapsed);
     }
-    const p95 = times.toSorted((a, b) => a - b)[
-      Math.ceil(0.95 * repetitions) - 1
-    ]!;
+    const p95 = (values: number[]) =>
+      values
+        .toSorted((a, b) => a - b)
+        [Math.ceil(0.95 * repetitions) - 1]!.toFixed(2);
     console.log(
       route,
       shape,
@@ -277,7 +308,7 @@ async function measure(
       Buffer.byteLength(body),
       width,
       median(times).toFixed(2),
-      p95.toFixed(2),
+      p95(times),
       reserved,
       calls / repetitions,
       bytes / repetitions,
@@ -286,6 +317,9 @@ async function measure(
       refused,
       delayed,
       reused,
+      p95(lateStarts),
+      p95(shortTimes),
+      helperPeakMiB(),
     );
   } finally {
     await scanner.close();
@@ -304,7 +338,7 @@ if (process.argv[2]) {
     repetitions,
   });
   console.log(
-    "route shape mode wire_B width median_ms p95_ms reserved_B calls helper_input_B Bun_peak_MiB retries refused delayed standalone_saved_B",
+    "route shape mode wire_B width median_ms p95_ms reserved_B calls helper_input_B Bun_peak_MiB retries refused delayed standalone_saved_B timer_lag_p95_ms short_wall_p95_ms helper_peak_MiB",
   );
   console.log("route shape limit max_units max_wire_B");
   for (const shape of Object.keys(sizes))
