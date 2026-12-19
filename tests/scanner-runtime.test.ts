@@ -206,6 +206,57 @@ test("request hooks reject unsupported HTTP bodies and enforce byte and value bu
   }
 });
 
+test("HTTP readers share a preparation budget and return capacity on every exit", async () => {
+  const { scanner, hooks, session } = requestHooks();
+  let abort = new AbortController();
+  try {
+    await registerRequestScreening(session, scanner);
+    const http = hooks.get("http.request")!;
+    const deliver = async (body: BodyInit) => {
+      const event: { request: Request; response?: Response } = {
+        request: new Request("http://127.0.0.1/", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          signal: abort.signal,
+          body,
+        }),
+      };
+      await http(event);
+      return event.response?.status ?? 200;
+    };
+    async function saturate(count: number, chunk: Uint8Array) {
+      const held = Array.from({ length: count }, () => {
+        const ready = Promise.withResolvers<void>();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(chunk);
+          },
+          pull() {
+            ready.resolve();
+          },
+        });
+        return { ready: ready.promise, done: deliver(stream) };
+      });
+      await Promise.all(held.map((h) => h.ready));
+      const overflow = await deliver("{}");
+      abort.abort();
+      expect(await Promise.all(held.map((h) => h.done))).toEqual(
+        Array<number>(count).fill(403),
+      );
+      expect(overflow).toBe(403);
+      abort = new AbortController();
+    }
+    await saturate(4, new Uint8Array(8 * 1024 * 1024).fill(32));
+    expect(await deliver("{}")).toBe(200);
+    expect(await deliver("{")).toBe(403);
+    await saturate(32, new Uint8Array([32]));
+    expect(await deliver("{}")).toBe(200);
+  } finally {
+    abort.abort();
+    await scanner.close();
+  }
+});
+
 test("HTTP replacements preserve transport options and cancellation", async () => {
   const { scanner, hooks, session } = requestHooks();
   try {
@@ -475,7 +526,29 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
         JSON.stringify(source).slice(1, -1);
       const clean = scalar(escapeText(transcript("ordinary reply")));
       expect((await deliver(clean)) === JSON.stringify(clean)).toBeTrue();
+      const wireOnly = "\n" + patterns[0][1].slice(1);
+      for (const chat of [true, false]) {
+        const schema = (id: string) => {
+          const fn = {
+            name: "lookup",
+            parameters: {
+              type: "object",
+              examples: [{ id, nested: { role: id, name: id } }],
+            },
+          };
+          return {
+            tools: [{ type: "function", ...(chat ? { function: fn } : fn) }],
+          };
+        };
+        if (
+          (await deliver(schema(fixture))) !==
+          JSON.stringify(schema("[REDACTED]"))
+        )
+          wrong.push(`schema ${chat}`);
+      }
       const blocked = {
+        wireOnly: scalar(wireOnly),
+        mixedWire: { input: wireOnly, note: fixture },
         arrayTranscript: scalar(JSON.stringify(replies(fixture))),
         nestedArrayTranscript: scalar(
           JSON.stringify({ history: replies(fixture) }),

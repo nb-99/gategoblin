@@ -11,9 +11,11 @@ type Scanner = Pick<
 const refusal =
   "GateGoblin could not verify the model request. Check the scanner and reduce the request.";
 
+type Readers = { active: number; bytes: number };
+
 // Read the actual body, not a declared Content-Length. A preceding plugin can
 // supply a stream. Reject malformed UTF-8 rather than scanning replacement text.
-async function readBody(request: Request, deadline: number) {
+async function readBody(request: Request, deadline: number, readers: Readers) {
   if (
     request.method !== "POST" ||
     !request.body ||
@@ -25,6 +27,10 @@ async function readBody(request: Request, deadline: number) {
     throw new Error(refusal);
   const { signal } = request;
   signal.throwIfAborted();
+  if (readers.active >= 32) {
+    void request.body.cancel().catch(() => {});
+    throw new Error(refusal);
+  }
   const reader = request.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let remaining = MAX_INPUT_BYTES;
@@ -36,16 +42,24 @@ async function readBody(request: Request, deadline: number) {
   };
   signal.addEventListener("abort", cancel, { once: true });
   const timer = setTimeout(cancel, deadline - performance.now());
+  readers.active++;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (cancelled || performance.now() >= deadline) throw new Error(refusal);
       if (done) return text + decoder.decode();
+      if (
+        value.byteLength > remaining ||
+        readers.bytes + value.byteLength > 32 * 1024 * 1024
+      )
+        throw new Error(refusal);
+      readers.bytes += value.byteLength;
       remaining -= value.byteLength;
-      if (remaining < 0) throw new Error(refusal);
       text += decoder.decode(value, { stream: true });
     }
   } finally {
+    readers.active--;
+    readers.bytes -= MAX_INPUT_BYTES - remaining;
     clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
     cancel();
@@ -209,11 +223,6 @@ function decodeEscapes(text: string) {
 // Keep the wire representation and its decoded views in the same scan so
 // contextual hits also cover copies elsewhere in the request.
 function requestViews(wire: string) {
-  if (
-    wire.length > MAX_INPUT_BYTES ||
-    Buffer.byteLength(wire) > MAX_INPUT_BYTES
-  )
-    throw new Error(refusal);
   const encoded = new Map<string, unknown>();
   const fragments = new Map<string, string>();
   const numbers = new Set<number>();
@@ -327,17 +336,23 @@ async function scan(
   deadline: number,
   signal?: AbortSignal,
 ) {
+  if (wire.length > MAX_INPUT_BYTES) throw new Error(refusal);
+  const wireBytes = Buffer.byteLength(wire);
+  if (wireBytes > MAX_INPUT_BYTES) throw new Error(refusal);
   const { views, ...request } = requestViews(wire);
+  // JSON escapes can form a token that is absent from every decoded field.
+  // Reserve a separate field and its LF without escaping the wire again.
   const snapshot = jsonSnapshot(
     views,
-    MAX_INPUT_BYTES,
-    MAX_REQUEST_FIELDS,
+    MAX_INPUT_BYTES - wireBytes - 1,
+    MAX_REQUEST_FIELDS - 1,
     scanner.recordFieldLimit,
   );
   if (!snapshot) throw new Error(refusal);
   // A literal surrogate escape in sample code need not represent a Unicode
   // scalar. Normalize only scanner fields, never the original wire text.
   const fields = snapshot.fields.map((field) => field.toWellFormed());
+  fields.push(wire);
   const result = await scanner.screenRequestFields(fields, {
     ...(signal && { signal }),
     timeoutMs: deadline - performance.now(),
@@ -368,7 +383,7 @@ async function screenRequest(
   // Only edit string values. An affected key or a context-only finding that
   // cannot be mapped back safely must not survive the final verification.
   const edits = new Map<string, string>();
-  for (let i = 1; i < fields.length; i++)
+  for (let i = 1; i < originalFields.length; i++)
     if (fields[i] !== result.fields[i]) {
       if (fields[i] !== originalFields[i]) throw new Error(refusal);
       edits.set(fields[i]!, result.fields[i]!);
@@ -451,13 +466,38 @@ async function screenRequest(
     edits.has(value.prompt_cache_key)
   )
     delete value.prompt_cache_key;
-  // JSON.stringify binds `this` to the containing object. Request metadata
-  // uses caller-defined keys, even when they coincide with protocol IDs.
+  // Only schema examples and metadata use caller-defined identifier values.
+  // Track their parents by identity so a similarly named message field cannot
+  // turn a protocol identifier into editable text.
+  const schemas = new WeakSet<object>();
+  const examples = new WeakSet<object>();
+  if ("tools" in value && Array.isArray(value.tools)) {
+    for (const tool of value.tools as unknown[]) {
+      if (!tool || typeof tool !== "object") continue;
+      const fn = "function" in tool ? tool.function : tool;
+      if (
+        fn &&
+        typeof fn === "object" &&
+        "parameters" in fn &&
+        fn.parameters &&
+        typeof fn.parameters === "object"
+      )
+        schemas.add(fn.parameters);
+    }
+  }
   const metadata = "metadata" in value ? value.metadata : undefined;
   const screened = JSON.stringify(
     value,
-    function (this: unknown, key, item: unknown) {
-      return replace(key, item, this !== metadata);
+    function (this: object, key, item: unknown) {
+      if (item && typeof item === "object") {
+        if (
+          examples.has(this) ||
+          (schemas.has(this) && key === "examples" && Array.isArray(item))
+        )
+          examples.add(item);
+        else if (schemas.has(this)) schemas.add(item);
+      }
+      return replace(key, item, this !== metadata && !examples.has(this));
     },
   );
   if (
@@ -475,6 +515,8 @@ export async function registerRequestScreening(
   session: Plugin.Context["session"],
   scanner: Scanner,
 ) {
+  // Streams can stall before submitting any work to the scanner FIFO.
+  const readers = { active: 0, bytes: 0 };
   await session.hook("http.request", async (event) => {
     const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
     try {
@@ -483,7 +525,7 @@ export async function registerRequestScreening(
       headers.delete("content-length");
       const body = await screenRequest(
         scanner,
-        await readBody(request, deadline),
+        await readBody(request, deadline, readers),
         deadline,
         request.signal,
       );
