@@ -444,9 +444,12 @@ A fresh request in the same session can succeed after recovery.
 Use UTF-8 JSON as serialized by `JSON.stringify`. The exact wire and embedded
 JSON strings supply [structured context](docs/adr/0019-request-context.md).
 The scanner also checks decoded keys and values, including nested objects,
-arrays and string literals. If only indentation or surrounding whitespace
-differs, the embedded text already supplies the formatted view. An extra
-view exposes escaped keys and values that start with a line break.
+arrays and string literals. An extra formatted view exposes escaped keys,
+unusual colon spacing and leading line breaks. For assignments that depend
+on a parent or adjacent label, GateGoblin uses keywords from Betterleaks
+rules that inspect surrounding lines. A matching key can add its entire
+object to the byte budget. For an array, only the first element supplies
+context for its parent label. GateGoblin still checks every element.
 GateGoblin screens logs, source code and embedded documents as data.
 It does not reassemble secrets
 split across records inside those documents.

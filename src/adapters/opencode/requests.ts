@@ -11,6 +11,37 @@ type Scanner = Pick<
 const refusal =
   "GateGoblin could not verify the model request. Check the scanner and reduce the request.";
 
+// Keywords of the pinned rules whose filters inspect the surrounding line.
+// These select extra layout only. Betterleaks still scans every field.
+export const lineKeywords = [
+  "box_",
+  "box-",
+  "boxt",
+  "boxk",
+  "boxa",
+  "access",
+  "api",
+  "auth",
+  "key",
+  "credential",
+  "creds",
+  "secret",
+  "token",
+  "passw",
+  "psw",
+  "_pw",
+  "-pw",
+  ".pw",
+  "login(",
+  "login (",
+  "log_in(",
+  "log_in (",
+  "authenticate(",
+  "authenticate (",
+] as const;
+const lineKeyword = new RegExp(lineKeywords.map(RegExp.escape).join("|"), "iu");
+const labelWindow = 20 + Math.max(...lineKeywords.map((key) => key.length));
+
 // Read the actual body, not a declared Content-Length. A preceding plugin can
 // supply a stream. Reject malformed UTF-8 rather than scanning replacement text.
 async function readBody(
@@ -206,15 +237,20 @@ function memberCount(json: string) {
   return count;
 }
 
-// Both texts describe the same parsed document. JSON.stringify preserves
-// literal spaces inside strings. Only formatting can add whitespace without
-// also changing a non-whitespace character (such as an escape or a digit).
-function sameSpelling(source: string, canonical: string) {
+// JSON.stringify preserves spaces inside strings. Reuse indentation, but
+// require compact or standard pretty-printed colons: even rules without
+// line filters can limit the spacing between a key and its value.
+function canReuseLayout(source: string, canonical: string) {
   if (source.trim() === canonical) return true;
   let next = 0;
   for (let i = 0; i < source.length; i++) {
     if (source[i] === canonical[next]) next++;
-    else if (source.charCodeAt(i) > 32) return false;
+    else if (source.charCodeAt(i) > 32 || canonical[next] === ":") return false;
+    else if (
+      canonical[next - 1] === ":" &&
+      (source[i - 1] !== ":" || source[i] !== " ")
+    )
+      return false;
   }
   return next === canonical.length;
 }
@@ -240,30 +276,85 @@ function prepare(scanner: Scanner, wire: string) {
   const numbers = new Set<number>();
   let values = MAX_JSON_VALUES - 1; // Reserve the container of all views.
 
+  // A label can end with a name suffix (up to 20 characters in the pinned
+  // rules). Look only at the hint near the separator, never clip scan input.
+  function label(value: unknown) {
+    return (
+      typeof value === "string" &&
+      !encoded.has(value) &&
+      lineKeyword.test(value.trimEnd().slice(-labelWindow))
+    );
+  }
+
+  // Only the first record is adjacent to the label of an array. Walk the
+  // array separately so later records get their own assignment contexts.
+  function adjacent(value: unknown) {
+    if (Array.isArray(value)) {
+      inspect(value, "first");
+      return (value as unknown[]).slice(0, 1);
+    }
+    inspect(value, true);
+    return value;
+  }
+
   // Only JSON.parse results enter this walk. Unlike tool inputs they cannot
   // supply getters, custom iterators or proxies, and need no defensive copy.
-  function inspect(item: unknown, inContext = false) {
+  function inspect(item: unknown, inContext: boolean | "first" = false) {
     if (--values < 0) throw new Error(refusal);
     if (typeof item === "number") {
       if (!Number.isFinite(item)) throw new Error(refusal);
       numbers.add(item);
     } else if (typeof item === "string") decode(item);
     else if (Array.isArray(item)) {
-      for (const child of item as unknown[]) inspect(child, inContext);
+      let run: unknown[] | undefined;
+      let end = -1;
+      for (let i = 0; i < item.length; i++) {
+        const child: unknown = item[i];
+        const covered =
+          inContext === true || (inContext === "first" && i === 0);
+        const previous: unknown = i ? item[i - 1] : undefined;
+        // Merge contiguous pairs without introducing new neighbours.
+        if (!covered && label(previous)) {
+          if (!run || end < i - 2) {
+            run = [];
+            formatted.push(run);
+          }
+          if (end !== i - 1) run.push(previous);
+          run.push(adjacent(child));
+          end = i;
+        } else inspect(child, covered);
+      }
     } else if (isRecord(item)) {
+      let previous: string | undefined;
+      let members: [string, unknown][] | undefined;
       for (const key of Object.keys(item)) {
         decode(key);
         const child = item[key];
-        // JSON escapes hide real line breaks between an assignment and its
-        // value. Restore the pair without formatting unrelated siblings.
+        // Only a value member takes its label from the preceding string.
+        // Prose mentioning an API must not pull in a whole message history.
         if (
           !inContext &&
-          typeof child === "string" &&
-          /^[ \t]*[\r\n]/.test(child)
-        )
-          formatted.push({ [key]: child });
-        inspect(child, inContext);
+          /^value$/i.test(key) &&
+          previous !== undefined &&
+          label(item[previous])
+        ) {
+          members ??= [[previous, item[previous]]];
+          members.push([key, adjacent(child)]);
+        } else if (
+          !inContext &&
+          (lineKeyword.test(key) ||
+            (typeof child === "string" && /^[ \t]*[\r\n]/.test(child)))
+        ) {
+          members ??= [];
+          members.push([key, adjacent(child)]);
+        } else {
+          if (members) formatted.push(Object.fromEntries(members));
+          members = undefined;
+          inspect(child, inContext);
+        }
+        previous = key;
       }
+      if (members) formatted.push(Object.fromEntries(members));
     }
   }
 
@@ -295,7 +386,7 @@ function prepare(scanner: Scanner, wire: string) {
     // Traverse parsed JSON only. A parse failure in an outer text fragment
     // must not swallow a budget failure from an inner document.
     const canonical = JSON.stringify(inner);
-    const format = canonical !== item && !sameSpelling(item, canonical);
+    const format = canonical !== item && !canReuseLayout(item, canonical);
     if (format) {
       if (memberCount(item) !== memberCount(canonical))
         throw new Error(refusal);
