@@ -366,7 +366,12 @@ file results and failed scans produce a withholding notice. GateGoblin checks
 metadata and structured output in the same batch to catch repeated values.
 It keeps those fields only when the whole batch is clean. Terminal results
 use a checked copy of enumerable string keys, including those on dictionaries
-with no prototype. Symbol and non-enumerable properties stay local.
+with no prototype. GateGoblin neither returns nor scans symbol keys or
+non-enumerable properties. If only a private property identifies a visible
+value as a credential, that value can pass through unrecognized.
+Use plain arrays with only indexed entries and `length`. Extra properties,
+even private ones, cause GateGoblin to withhold the result.
+
 For errors, GateGoblin checks the message and metadata together and returns
 only the screened message.
 For native permission denials and corrections, OpenCode 2.5.0 uses private
