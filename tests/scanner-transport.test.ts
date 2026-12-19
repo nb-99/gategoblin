@@ -55,9 +55,9 @@ test("a rejected batch leaves the helper usable, but a scalar reply cannot verif
   `,
   );
   try {
-    expect((await helper.scan("é\nx", [2, 1])).batch).toBe("rejected");
+    expect((await helper.scan(["é", "x"])).batch).toBe("rejected");
     expect((await helper.scan("next")).spans).toEqual([]);
-    await rejected(helper.scan("é\nx", [2, 1]), /^Invalid response header$/);
+    await rejected(helper.scan(["é", "x"]), /^Invalid response header$/);
     await helper.exited;
   } finally {
     await helper.close();

@@ -204,9 +204,11 @@ Read `fieldsScanned` in the sink's `snapshot()` for the number of nonempty
 fields the helper finished checking per request. A single nonempty delivery
 counts as one regardless of its chunk count. The JSON serialization and the
 direct concatenation of multiple blocks each count as a field. Retrying a
-field or rechecking fields together adds nothing. A request that never ran
-reports zero. A `field-limit` rejection records zero attempts and zero fields,
-even when the hook stops building the snapshot before scanner submission.
+field or rechecking fields together adds nothing. Model batches count only
+standalone checks confirmed in a complete reply. Reused checks add nothing.
+A request that never ran reports zero. A `field-limit` rejection records zero
+attempts and zero fields, even when the hook stops building the snapshot
+before scanner submission.
 
 Both memory and SQLite summaries report `totalFieldsScanned`, `maxFieldsScanned`,
 `fieldCountSamples` and `fieldLimitRejections`. The sample count includes
@@ -471,10 +473,16 @@ over budget can block every later turn. Start a new session in that case.
 
 Before scanner submission, each plugin instance allows up to 32 concurrent
 HTTP readers sharing 32 MiB of input. The scanner's separate 8 MiB limit
-counts the serialized request once alongside all decoded views. The helper
-checks each field separately and then all fields together.
-See [#52](https://github.com/nb-99/gategoblin/issues/52)
-for measurements before the separate serialization check.
+counts the serialized request once alongside all decoded views. The plugin
+sends the joined text and field lengths in one frame. Install the plugin and
+helper together. A helper with the old protocol fails readiness.
+
+The helper checks each field separately and requires every finding to recur
+at the same byte range in the joined scan. When verifying an edit, the same
+helper can skip a standalone check once for identical text with no findings.
+A trusted fixture still counts as a finding. GateGoblin rebuilds the views,
+checks the rewritten wire and repeats the complete joined scan. A replacement
+helper or a new provider attempt starts with full checks.
 
 Treat other providers, non-text inputs, URLs, headers, later edits and
 unverified [auxiliary calls](#auxiliary-model-calls) as unsupported.
@@ -489,6 +497,34 @@ through `experimental.step`. With either plugin order, the reminder bypasses
 prompt admission and remains in local history. Both transports redact the
 marker before delivery, including on retry. This test does not change the
 pinned host.
+
+#### Measure outgoing screening
+
+Run `nix develop -c just bench-requests` or select `requests` in the manual
+Checks workflow. Each [benchmark](tests/scanners/requests.ts) case starts
+a fresh Bun client and production helper. Readiness and three warmups precede
+50 timed trials. A marked trial changes a user instruction and keeps the
+large result or history intact. Each delivery must match the expected bytes.
+Compare `full` with `marked` to isolate reuse. Both redact the same input,
+but `full` repeats every standalone check during verification.
+The workflow also runs the harness against the merged #18 source and helper
+on the same runner. Both marked modes repeat every check on that baseline.
+
+Latency covers the whole trial, including reading the replacement HTTP body.
+The burst starts five requests together. Wire bytes describe one request.
+Reserved bytes count the UTF-8 fields and separators in each admitted batch.
+Reservations, helper exchanges, helper input bytes and standalone bytes
+saved are averages per trial, including verification. Byte counts exclude
+frame headers and field lengths. Peak RSS covers the Bun client only.
+Retries, refusals and short scans delayed at least 25 ms behind one request
+are totals. A 1 ms timer submits the short scan. Queue time excludes any
+delay before the timer fires.
+
+The limit probe varies ASCII bytes, complete JSON rows or complete reads.
+It reports the largest clean request delivered in that series. For a burst,
+all five must arrive. Batching reduces local transfers but keeps the same
+limits. For example, five concurrent 3,072-row results still exceed the
+32 MiB queue. See [#52](https://github.com/nb-99/gategoblin/issues/52).
 
 ### Auxiliary model calls
 

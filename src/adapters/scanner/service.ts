@@ -64,12 +64,16 @@ type Options = {
 
 type ScanOptions = { signal?: AbortSignal; timeoutMs?: number };
 // Appended copies replace these original positions in a second ordered scan.
-type FieldOptions = ScanOptions & { alternatePositions?: readonly number[] };
+type FieldOptions = ScanOptions & {
+  alternatePositions?: readonly number[];
+  verify?: FieldDecision;
+};
 type Result = ScreeningDecision | FieldDecision;
 type Request = {
   use: "action" | "content" | "fields" | "request" | "arguments";
   inputs: readonly string[];
   alternatePositions?: readonly number[];
+  verify?: FieldDecision;
   bytes: number;
   deadline: number;
   signal: AbortSignal | undefined;
@@ -120,6 +124,12 @@ async function verify(helper: HelperTransport) {
 export function createScanner(options: Options) {
   const { now, after } = options.clock ?? clock;
   const queue: Request[] = [];
+  // A redacted result can supply evidence to its own verification once.
+  // Neither a retry on a replacement helper nor a new hook inherits it.
+  const proofs = new WeakMap<
+    FieldDecision,
+    { helper: HelperTransport; clear: Set<string> }
+  >();
   let reserved = 0;
   let helper: HelperTransport | undefined;
   let active: Request | undefined;
@@ -262,15 +272,30 @@ export function createScanner(options: Options) {
       if (use === "request" && inputs.length > 1) {
         // One transfer retains the original standalone boundaries and the
         // LF-joined context. Only a validated batch reply confirms both.
-        const sizes = inputs.map((field) => Buffer.byteLength(field));
-        const combined = await current.scan(inputs.join("\n"), sizes);
+        const proof = request.verify && proofs.get(request.verify);
+        if (request.verify) proofs.delete(request.verify);
+        const reusable = proof?.helper === current ? proof.clear : undefined;
+        const combined = await current.scan(inputs, reusable);
         if (current !== helper || request !== queue[0]) return;
         if (!combined.batch) return interrupt(current);
-        request.timing.fieldsScanned = sizes.filter(Boolean).length;
-        result =
-          combined.batch === "rejected"
-            ? { kind: "failed" }
-            : renderFields({ fields: inputs, combined }, options.trust, true);
+        request.timing.fieldsScanned = Math.max(
+          request.timing.fieldsScanned,
+          inputs.filter((field) => field && !reusable?.has(field)).length,
+        );
+        if (combined.batch === "rejected") result = { kind: "failed" };
+        else {
+          const clear =
+            !request.verify && combined.spans.length
+              ? new Set<string>()
+              : undefined;
+          result = renderFields(
+            { fields: inputs, combined, ...(clear && { clear }) },
+            options.trust,
+            true,
+          );
+          if (clear?.size && result.kind === "redacted")
+            proofs.set(result, { helper: current, clear });
+        }
       } else if (use === "fields" || use === "request" || use === "arguments") {
         // Retain offsets only. The last scan supplies all bytes for rendering.
         const individual: (readonly ByteSpan[])[] = [];
@@ -405,6 +430,7 @@ export function createScanner(options: Options) {
       signal,
       timeoutMs = DEFAULT_TIMEOUT_MS,
       alternatePositions,
+      verify,
     }: FieldOptions = {},
   ): Promise<Result> {
     const reject = (reason: ScanTiming["outcome"]) => {
@@ -445,6 +471,7 @@ export function createScanner(options: Options) {
     enqueue({
       use,
       inputs,
+      ...(verify && { verify }),
       ...(alternatePositions?.length && {
         alternatePositions: [...alternatePositions],
       }),
@@ -473,10 +500,16 @@ export function createScanner(options: Options) {
     ) {
       return submit(use, chunks, options);
     },
-    screenFields(fields: readonly string[], options?: FieldOptions) {
+    screenFields(
+      fields: readonly string[],
+      options?: Omit<FieldOptions, "verify">,
+    ) {
       return submit("fields", fields, options);
     },
-    screenRequestFields(fields: readonly string[], options?: ScanOptions) {
+    screenRequestFields(
+      fields: readonly string[],
+      options?: Omit<FieldOptions, "alternatePositions">,
+    ) {
       return submit("request", fields, options);
     },
     // The first field is the action. Decoded fields supply additional context.

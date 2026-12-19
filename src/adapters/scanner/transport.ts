@@ -9,12 +9,18 @@ const RESPONSE_HEADER = 12;
 const SPAN_BYTES = 8;
 const greeting = Buffer.from("gategoblin/2 betterleaks/2.0.3 re2 lazy\n");
 const BATCH_FLAG = 0x80000000;
+// In a field length (not the frame length), this bit skips only the
+// standalone scan. The field is always part of the complete joined scan.
+const REUSE_STANDALONE = 0x80000000;
 const REJECTED_BATCH = 0xffffffff;
 type Reply = Findings &
   ({ batch?: never } | { batch: "verified" } | { batch: "rejected" });
 
 export interface HelperTransport {
-  scan(input: string, sizes?: readonly number[]): Promise<Reply>;
+  scan(
+    input: string | readonly string[],
+    reuse?: ReadonlySet<string>,
+  ): Promise<Reply>;
   close(): Promise<void>;
   exited: Promise<void>;
 }
@@ -32,30 +38,43 @@ interface ActiveScan {
   reject: (error: Error) => void;
 }
 
-function encodeRequest(id: number, input: string, sizes?: readonly number[]) {
-  if (input.length > MAX_INPUT_BYTES) {
-    throw new Error("Input exceeds maximum size");
-  }
-  const byteLength = Buffer.byteLength(input, "utf8");
-  if (byteLength > MAX_INPUT_BYTES) {
-    throw new Error("Input exceeds maximum size");
-  }
-  if (!input.isWellFormed()) throw new Error("Invalid UTF-16 input");
-  if (sizes && (sizes.length < 2 || sizes.length > MAX_REQUEST_FIELDS))
+function encodeRequest(
+  id: number,
+  input: string | readonly string[],
+  reuse?: ReadonlySet<string>,
+) {
+  const batch = typeof input !== "string";
+  const fields = batch ? input : [input];
+  if (batch && (fields.length < 2 || fields.length > MAX_REQUEST_FIELDS))
     throw new Error("Invalid field count");
-  const offset = REQUEST_HEADER + (sizes ? 4 + 4 * sizes.length : 0);
+  let byteLength = fields.length - 1;
+  for (const field of fields) {
+    if (field.length > MAX_INPUT_BYTES - byteLength)
+      throw new Error("Input exceeds maximum size");
+    byteLength += Buffer.byteLength(field);
+    if (byteLength > MAX_INPUT_BYTES)
+      throw new Error("Input exceeds maximum size");
+    if (!field.isWellFormed()) throw new Error("Invalid UTF-16 input");
+  }
+  const offset = REQUEST_HEADER + (batch ? 4 + 4 * fields.length : 0);
   const frame = Buffer.allocUnsafe(offset + byteLength);
-  const encodedLength = byteLength + (sizes ? BATCH_FLAG : 0);
+  const encodedLength = byteLength + (batch ? BATCH_FLAG : 0);
   frame.writeUInt32BE(id, 0);
   frame.writeUInt32BE(encodedLength, 4);
-  if (sizes) {
-    frame.writeUInt32BE(sizes.length, REQUEST_HEADER);
-    for (const [i, size] of sizes.entries())
-      frame.writeUInt32BE(size, REQUEST_HEADER + 4 + 4 * i);
+  if (batch) frame.writeUInt32BE(fields.length, REQUEST_HEADER);
+  // Write separators directly into the frame to avoid a second joined string.
+  let cursor = offset;
+  for (const [i, field] of fields.entries()) {
+    if (i) frame[cursor++] = 10;
+    const written = frame.write(field, cursor, "utf8");
+    if (batch)
+      frame.writeUInt32BE(
+        written + (reuse?.has(field) ? REUSE_STANDALONE : 0),
+        REQUEST_HEADER + 4 + 4 * i,
+      );
+    cursor += written;
   }
-  if (frame.write(input, offset, "utf8") !== byteLength) {
-    throw new Error("Invalid UTF-16 input");
-  }
+  if (cursor !== frame.length) throw new Error("Invalid UTF-16 input");
   return { frame, payload: frame.subarray(offset), encodedLength };
 }
 
@@ -248,14 +267,14 @@ export function startHelper(binary: string): HelperTransport {
   });
 
   return {
-    async scan(input, sizes) {
+    async scan(input, reuse) {
       if (closed) throw new Error("Helper closed");
       if (busy) throw new Error("Helper busy");
       const nextId = (sequence + 1) >>> 0 || 1;
       const { frame, payload, encodedLength } = encodeRequest(
         nextId,
         input,
-        sizes,
+        reuse,
       );
       sequence = nextId;
       busy = true;
@@ -286,7 +305,7 @@ export function startHelper(binary: string): HelperTransport {
         return {
           bytes: payload,
           spans,
-          ...(sizes && { batch: "verified" as const }),
+          ...(typeof input !== "string" && { batch: "verified" as const }),
         };
       } catch (error) {
         const failure =

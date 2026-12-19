@@ -129,7 +129,9 @@ func TestFieldBatches(t *testing.T) {
 	}
 	// The anchored rule matches the second field only in isolation. Losing
 	// that finding must refuse this request without breaking the next frame.
-	frames := append(batch("é\nSAMPLE_1234", 2, 11), batch("VALUE_1234\n\ntoken=VALUE_1234", 10, 0, 16)...)
+	// Reusing the empty standalone check for the first field cannot hide
+	// its contextual repeat in the joined scan.
+	frames := append(batch("é\nSAMPLE_1234", 2, 11), batch("VALUE_1234\n\ntoken=VALUE_1234", reuseStandalone|10, 0, 16)...)
 	var out bytes.Buffer
 	if err := serve(r, bytes.NewReader(frames), &out); err != nil {
 		t.Fatal(err)

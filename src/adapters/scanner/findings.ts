@@ -48,9 +48,17 @@ export type FieldDecision =
   | { kind: "failed" };
 
 type FieldView = { fields: readonly string[] } & (
-  | { individual: readonly (readonly ByteSpan[])[]; combined: Findings }
+  | {
+      individual: readonly (readonly ByteSpan[])[];
+      combined: Findings;
+      clear?: never;
+    }
   // Only a verified model batch may omit the client-side standalone ranges.
-  | { individual?: never; combined: Findings & { batch: "verified" } }
+  | {
+      individual?: never;
+      combined: Findings & { batch: "verified" };
+      clear?: Set<string>;
+    }
 );
 
 type ViewHits = { added: boolean[]; matches: Set<string> };
@@ -58,7 +66,12 @@ type ViewHits = { added: boolean[]; matches: Set<string> };
 // Only the joined scan can cover literal repeats in other fields. If it
 // loses a standalone finding, we cannot rely on that repeat coverage.
 export function renderFields(
-  { fields, individual, combined: { bytes, spans: combined } }: FieldView,
+  {
+    fields,
+    individual,
+    clear,
+    combined: { bytes, spans: combined },
+  }: FieldView,
   trust?: FixtureTrust,
   verifyWire = false,
   view?: ViewHits,
@@ -83,6 +96,8 @@ export function renderFields(
       ranges.push(range);
     }
     if (matched !== standalone.length) return { kind: "failed" };
+    // Before applying fixture trust: a trusted hit is not an empty scan.
+    if (!ranges.length) clear?.add(field);
     view?.added.push(ranges.length > matched);
     const text = render(
       field,

@@ -302,12 +302,7 @@ function requestViews(wire: string) {
   };
 }
 
-async function scan(
-  scanner: Scanner,
-  wire: string,
-  deadline: number,
-  signal?: AbortSignal,
-) {
+function prepare(scanner: Scanner, wire: string) {
   if (wire.length > MAX_INPUT_BYTES) throw new Error(refusal);
   const wireBytes = Buffer.byteLength(wire);
   if (wireBytes > MAX_INPUT_BYTES) throw new Error(refusal);
@@ -325,23 +320,23 @@ async function scan(
   // scalar. Normalize only scanner fields, never the original wire text.
   const fields = snapshot.fields.map((field) => field.toWellFormed());
   fields.push(wire);
+  return { ...request, fields, originalFields: snapshot.fields };
+}
+
+async function rewrite(
+  scanner: Scanner,
+  wire: string,
+  deadline: number,
+  signal?: AbortSignal,
+) {
+  const request = prepare(scanner, wire);
+  const { value, fields, originalFields } = request;
   const result = await scanner.screenRequestFields(fields, {
     ...(signal && { signal }),
     timeoutMs: deadline - performance.now(),
   });
   if (result.kind === "failed") throw new Error(refusal);
-  return { ...request, fields, originalFields: snapshot.fields, result };
-}
-
-async function screenRequest(
-  scanner: Scanner,
-  wire: string,
-  deadline = performance.now() + DEFAULT_TIMEOUT_MS,
-  signal?: AbortSignal,
-) {
-  const request = await scan(scanner, wire, deadline, signal);
-  const { value, result, fields, originalFields } = request;
-  if (result.kind === "clean") return wire;
+  if (result.kind === "clean") return;
 
   // Only edit string values. An affected key or a context-only finding that
   // cannot be mapped back safely must not survive the final verification.
@@ -458,10 +453,31 @@ async function screenRequest(
     screened === wire ||
     // JSON escapes can recreate a literal repeat on the wire after editing
     // the assignment that made it detectable in the first scan.
-    !result.excludesFindings?.(screened) ||
-    (await scan(scanner, screened, deadline, signal)).result.kind !== "clean"
+    !result.excludesFindings?.(screened)
   )
     throw new Error(refusal);
+  return { screened, result };
+}
+
+async function screenRequest(
+  scanner: Scanner,
+  wire: string,
+  deadline = performance.now() + DEFAULT_TIMEOUT_MS,
+  signal?: AbortSignal,
+) {
+  // Release the original parse tree before building the verification views.
+  const edit = await rewrite(scanner, wire, deadline, signal);
+  if (!edit) return wire;
+  const { screened, result } = edit;
+  const checked = await scanner.screenRequestFields(
+    prepare(scanner, screened).fields,
+    {
+      ...(signal && { signal }),
+      verify: result,
+      timeoutMs: deadline - performance.now(),
+    },
+  );
+  if (checked.kind !== "clean") throw new Error(refusal);
   return screened;
 }
 
