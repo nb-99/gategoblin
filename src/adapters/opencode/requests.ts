@@ -67,20 +67,21 @@ async function readBody(request: Request, deadline: number, readers: Readers) {
   }
 }
 
-function textBlock(value: unknown): value is { text: string } {
-  return (
-    !!value &&
-    typeof value === "object" &&
-    "text" in value &&
-    typeof value.text === "string"
+type TextPart = { text: string };
+type ReplyPart = TextPart & { replace: (text: string) => void };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function blocks(value: unknown): TextPart[] {
+  if (!Array.isArray(value)) return [];
+  return (value as unknown[]).filter(
+    (part): part is TextPart => isRecord(part) && typeof part.text === "string",
   );
 }
 
-type ReplyPart = { text: string; replace: (text: string) => void };
-type TextPart = { text: string };
-
-function assistantText(message: object): ReplyPart[] {
-  if (!("content" in message)) return [];
+function assistantText(message: Record<string, unknown>): ReplyPart[] {
   const { content } = message;
   if (typeof content === "string")
     return [
@@ -91,8 +92,7 @@ function assistantText(message: object): ReplyPart[] {
         },
       },
     ];
-  if (!Array.isArray(content)) return [];
-  return (content as unknown[]).filter(textBlock).map((block) => ({
+  return blocks(content).map((block) => ({
     text: block.text,
     replace(text) {
       block.text = text;
@@ -100,56 +100,62 @@ function assistantText(message: object): ReplyPart[] {
   }));
 }
 
-// Check both the visible reply and the sequence including reasoning summaries.
-// Only the visible reply supports splitting a replacement across live items.
-function assistantRuns(
-  messages: readonly unknown[],
-  onReply: (run: ReplyPart[]) => void,
-  onSummary: (parts: TextPart[]) => void,
-) {
-  let reply: ReplyPart[] = [];
-  let combined: TextPart[] = [];
-  let messagesWithText = 0;
-  function finish() {
-    if (!combined.length) return;
-    if (messagesWithText > 1) onReply(reply);
-    if (combined.length > reply.length && combined.length > 1)
-      onSummary(combined);
-    reply = [];
-    combined = [];
-    messagesWithText = 0;
+// Only the provider's message list defines which pieces of text belong
+// together. A JSON document inside a tool result is data, not another turn.
+function providerText(value: Record<string, unknown>) {
+  const runs: ReplyPart[][] = [];
+  const groups: TextPart[][] = [];
+  function group(parts: TextPart[]) {
+    if (parts.length > 1) groups.push(parts);
   }
-  for (const message of messages) {
-    if (!message || typeof message !== "object") {
-      finish();
-      continue;
+  for (const messages of [value.messages, value.input]) {
+    if (!Array.isArray(messages)) continue;
+    let reply: ReplyPart[] = [];
+    let combined: TextPart[] = [];
+    function finish() {
+      if (reply.length > 1) runs.push(reply);
+      if (combined.length > reply.length) group(combined);
+      reply = [];
+      combined = [];
     }
-    if ("type" in message && message.type === "reasoning") {
-      if ("summary" in message && Array.isArray(message.summary))
-        for (const part of message.summary as unknown[])
-          if (textBlock(part)) combined.push(part);
-      continue;
+    for (const message of messages as unknown[]) {
+      if (!isRecord(message)) {
+        finish();
+        continue;
+      }
+      if (message.type === "reasoning") {
+        const summary = blocks(message.summary);
+        group(summary);
+        for (const part of summary) combined.push(part);
+        continue;
+      }
+      if (message.role !== "assistant") {
+        group(blocks(message.content));
+        group(blocks(message.output));
+        finish();
+        continue;
+      }
+      const parts = assistantText(message);
+      group(parts);
+      for (const part of parts) {
+        reply.push(part);
+        combined.push(part);
+      }
+      // Chat Completions can attach a call to the last text of a reply.
+      if (
+        (Array.isArray(message.tool_calls) && message.tool_calls.length) ||
+        message.function_call
+      )
+        finish();
     }
-    if (!("role" in message) || message.role !== "assistant") {
-      finish();
-      continue;
-    }
-    const blocks = assistantText(message);
-    if (blocks.length) messagesWithText++;
-    for (const part of blocks) {
-      reply.push(part);
-      combined.push(part);
-    }
-    // Chat Completions can attach a call to the last text of a reply.
-    if (
-      ("tool_calls" in message &&
-        Array.isArray(message.tool_calls) &&
-        message.tool_calls.length) ||
-      ("function_call" in message && message.function_call)
-    )
-      finish();
+    finish();
   }
-  finish();
+  const joined = new Set(
+    [...runs, ...groups].map((parts) =>
+      parts.map((part) => part.text).join(""),
+    ),
+  );
+  return { runs, groups, joined };
 }
 
 // With one unambiguous replacement, preserve the original item boundaries
@@ -225,45 +231,17 @@ function decodeEscapes(text: string) {
 function requestViews(wire: string) {
   const encoded = new Map<string, unknown>();
   const fragments = new Map<string, string>();
-  const excerpts = new Map<string, string[]>();
   const numbers = new Set<number>();
-  const groups: TextPart[][] = [];
-  const runs: ReplyPart[][] = [];
-  const joined: string[] = [];
   let remaining = MAX_INPUT_BYTES;
   let values = MAX_JSON_VALUES;
-  function group(parts: TextPart[]) {
-    if (parts.length < 2) return;
-    groups.push(parts);
-    joined.push(parts.map((part) => part.text).join(""));
-  }
-  function inspect(this: unknown, key: string, item: unknown): unknown {
+  function inspect(key: string, item: unknown): unknown {
     if (--values < 0) throw new Error(refusal);
     if (typeof item === "number") numbers.add(item);
-    // A transcript in tool history can be a bare array or use a custom key.
-    if (Array.isArray(item) && item.length > 1) {
-      assistantRuns(
-        item,
-        (run) => {
-          // Only the outer request has live message parts to edit. Nested
-          // transcripts must agree with their independently edited fields.
-          if (this === value && (key === "input" || key === "messages")) {
-            runs.push(run);
-            joined.push(run.map((part) => part.text).join(""));
-          } else group(run);
-        },
-        group,
-      );
-      // A tool can serialize its text blocks without the output wrapper.
-      group(
-        (item as unknown[]).filter(textBlock).map(({ text }) => ({ text })),
-      );
-    }
     decode(key);
     if (typeof item === "string") decode(item);
     return item;
   }
-  function decode(item: string, requireArray = false) {
+  function decode(item: string) {
     if (encoded.has(item)) return;
     if (!/^\s*[\[{"]/.test(item)) {
       inspectFragment(item);
@@ -275,7 +253,6 @@ function requestViews(wire: string) {
     try {
       inner = JSON.parse(item);
     } catch {
-      if (requireArray) throw new Error(refusal);
       inspectFragment(item);
       return;
     }
@@ -289,51 +266,21 @@ function requestViews(wire: string) {
   // Logs and parser excerpts can contain escaped text without being JSON
   // documents. Decode complete escapes for detection only.
   function inspectFragment(text: string) {
-    // A log prefix or a truncated wrapper can hide a transcript. Require one
-    // complete array covering its text fields rather than repairing JSON or
-    // repeatedly parsing successively shorter substrings.
-    if (excerpts.has(text)) return;
-    const start = text.search(/\[\s*\{/);
-    const fields = /"(?:content|text)"\s*:/g;
-    fields.lastIndex = start;
-    if (start >= 0 && fields.test(text) && fields.test(text)) {
-      const end = text.lastIndexOf("]") + 1;
-      if (end < fields.lastIndex) throw new Error(refusal);
-      fields.lastIndex = end;
-      if (fields.test(text)) throw new Error(refusal);
-      const array = text.slice(start, end);
-      decode(array, true);
-      // The JSON parser already decoded escapes inside the array. Only the
-      // surrounding log text still needs fragment decoding.
-      const before = text.slice(0, start),
-        after = text.slice(end);
-      excerpts.set(text, [before, array, after]);
-      decode(before);
-      decode(after);
-      return;
-    }
     if (text.includes("\\") && !fragments.has(text)) {
       remaining -= Buffer.byteLength(text);
       if (remaining < 0 || --values < 0) throw new Error(refusal);
       const decoded = decodeEscapes(text);
       if (decoded === text) return;
       fragments.set(text, decoded);
-      // Removing an escape layer can expose a complete transcript.
       decode(decoded);
     }
   }
   const value: unknown = JSON.parse(wire);
   // Both native drivers serialize with JSON.stringify. Reject lossy parses
   // (such as duplicate keys) before relying on the decoded representation.
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    JSON.stringify(value, inspect) !== wire
-  )
+  if (!isRecord(value) || JSON.stringify(value, inspect) !== wire)
     throw new Error(refusal);
-  // Decoding a joined document may append more joins. They draw from the
-  // same byte and value budgets as the original fields.
+  const { runs, groups, joined } = providerText(value);
   for (const text of joined) decode(text);
   // Keep contextual repeats in numeric literals visible even after their
   // assignment is removed. Never replace a JSON number with a string.
@@ -345,13 +292,11 @@ function requestViews(wire: string) {
     runs,
     numeric,
     fragments,
-    excerpts,
     views: [
       value,
       ...encoded.values(),
       ...joined,
       ...new Set(fragments.values()),
-      ...new Set([...excerpts.values()].flat()),
       ...(numeric ? [numeric] : []),
     ],
   };
@@ -394,18 +339,8 @@ async function screenRequest(
   deadline = performance.now() + DEFAULT_TIMEOUT_MS,
   signal?: AbortSignal,
 ) {
-  const {
-    value,
-    encoded,
-    groups,
-    runs,
-    fields,
-    originalFields,
-    result,
-    numeric,
-    fragments,
-    excerpts,
-  } = await scan(scanner, wire, deadline, signal);
+  const request = await scan(scanner, wire, deadline, signal);
+  const { value, result, fields, originalFields } = request;
   if (result.kind === "clean") return wire;
 
   // Only edit string values. An affected key or a context-only finding that
@@ -416,7 +351,7 @@ async function screenRequest(
       if (fields[i] !== originalFields[i]) throw new Error(refusal);
       edits.set(fields[i]!, result.fields[i]!);
     }
-  if (!edits.size || edits.has(numeric)) throw new Error(refusal);
+  if (!edits.size || edits.has(request.numeric)) throw new Error(refusal);
   function replace(key: string, item: unknown, protocol = true): unknown {
     if (edits.has(key)) throw new Error(refusal);
     if (typeof item !== "string" || !edits.has(item)) return item;
@@ -437,7 +372,7 @@ async function screenRequest(
     return edits.get(item);
   }
   // Inner documents were collected first. Re-escape only changed values.
-  for (const [source, doc] of encoded) {
+  for (const [source, doc] of request.encoded) {
     const original = JSON.stringify(doc);
     // An id in a quoted example or historical argument is not a call ID.
     const next = JSON.stringify(doc, (key, item: unknown) =>
@@ -463,14 +398,7 @@ async function screenRequest(
       );
     } else throw new Error(refusal);
   }
-  for (const [source, parts] of excerpts) {
-    if (
-      parts.map((part) => edits.get(part) ?? part).join("") !==
-      (edits.get(source) ?? source)
-    )
-      throw new Error(refusal);
-  }
-  for (const [source, decoded] of fragments) {
+  for (const [source, decoded] of request.fragments) {
     const expected = edits.get(decoded);
     if (
       expected !== undefined &&
@@ -481,8 +409,8 @@ async function screenRequest(
   // Redacting an assignment can remove the only evidence that a split copy
   // is sensitive. Require the original joined finding to survive reconstruction.
   const joinedEdits = new Map<TextPart, string>();
-  for (const run of runs) redactRun(run, edits, joinedEdits);
-  for (const parts of groups) {
+  for (const run of request.runs) redactRun(run, edits, joinedEdits);
+  for (const parts of request.groups) {
     const expected = edits.get(parts.map((part) => part.text).join(""));
     if (
       expected !== undefined &&
@@ -496,7 +424,6 @@ async function screenRequest(
   }
   // Never give unrelated sessions a shared literal redaction as a cache key.
   if (
-    "prompt_cache_key" in value &&
     typeof value.prompt_cache_key === "string" &&
     edits.has(value.prompt_cache_key)
   )
@@ -506,21 +433,13 @@ async function screenRequest(
   // turn a protocol identifier into editable text.
   const schemas = new WeakSet<object>();
   const examples = new WeakSet<object>();
-  if ("tools" in value && Array.isArray(value.tools)) {
+  if (Array.isArray(value.tools)) {
     for (const tool of value.tools as unknown[]) {
-      if (!tool || typeof tool !== "object") continue;
-      const fn = "function" in tool ? tool.function : tool;
-      if (
-        fn &&
-        typeof fn === "object" &&
-        "parameters" in fn &&
-        fn.parameters &&
-        typeof fn.parameters === "object"
-      )
-        schemas.add(fn.parameters);
+      if (!isRecord(tool)) continue;
+      const fn = isRecord(tool.function) ? tool.function : tool;
+      if (isRecord(fn.parameters)) schemas.add(fn.parameters);
     }
   }
-  const metadata = "metadata" in value ? value.metadata : undefined;
   const screened = JSON.stringify(
     value,
     function (this: object, key, item: unknown) {
@@ -532,7 +451,7 @@ async function screenRequest(
           examples.add(item);
         else if (schemas.has(this)) schemas.add(item);
       }
-      return replace(key, item, this !== metadata && !examples.has(this));
+      return replace(key, item, this !== value.metadata && !examples.has(this));
     },
   );
   if (

@@ -81,19 +81,36 @@ test("request hooks preserve clean bytes and withhold lossy or unverifiable payl
         { type: "text", text: text.slice(12) },
       ],
     });
-    for (const frame of [
-      `{"input":"${fixture}","input":"clean"}`,
-      `{"input":"${fixture}","n":9007199254740993}`,
-      JSON.stringify({ [fixture]: "key" }),
-      JSON.stringify({ model: fixture, input: "prompt" }),
-      JSON.stringify({ messages: [split(fixture)] }),
-      // Removing the assignment makes a second scan blind to the split repeat.
-      JSON.stringify({
+    // Removing the assignment makes a second scan blind to the split repeat.
+    const repeat = {
+      frame: JSON.stringify({
         messages: [
           split(contextual),
           { role: "user", content: `token = "${contextual}"` },
         ],
       }),
+    };
+    await send(repeat);
+    expect(
+      repeat.frame ===
+        JSON.stringify({
+          messages: [
+            {
+              role: "assistant",
+              content: [
+                { type: "text", text: "[REDACTED]" },
+                { type: "text", text: "[REDACTED]" },
+              ],
+            },
+            { role: "user", content: 'token = "[REDACTED]"' },
+          ],
+        }),
+    ).toBeTrue();
+    for (const frame of [
+      `{"input":"${fixture}","input":"clean"}`,
+      `{"input":"${fixture}","n":9007199254740993}`,
+      JSON.stringify({ [fixture]: "key" }),
+      JSON.stringify({ model: fixture, input: "prompt" }),
       `{"input":"${fixture}`,
     ]) {
       const failure = await send({ frame }).catch((error: unknown) => error);
@@ -408,6 +425,58 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
       const scalar = (value: string) => ({
         messages: [{ role: "tool", tool_call_id: "call_1", content: value }],
       });
+      // Tool output can contain ordinary source code or several log records.
+      // Preserve its syntax while screening actual secrets in the same text.
+      const rows = JSON.stringify([{ text: "hello" }, { text: "world" }]);
+      for (const source of [
+        `const rows = ${rows};\nconst x = rows[0];`,
+        `before: ${rows}\nafter: ${rows}`,
+        `${rows} [done]`,
+        `log: ${rows.slice(0, -1)}`,
+        JSON.stringify({
+          messages: [
+            { role: "assistant", content: "hello" },
+            { role: "assistant", content: "world" },
+          ],
+        }),
+      ]) {
+        const clean = scalar(source);
+        expect((await deliver(clean)) === JSON.stringify(clean)).toBeTrue();
+        const marked = scalar(source.replace("hello", fixture));
+        expect(
+          (await deliver(marked)) ===
+            JSON.stringify(scalar(source.replace("hello", "[REDACTED]"))),
+        ).toBeTrue();
+      }
+      await fc.assert(
+        fc.property(
+          fc.integer({ min: 1, max: fixture.length - 1 }),
+          fc.boolean(),
+          async (cut, followUp) => {
+            const replay = (a: string, b: string) => ({
+              input: [
+                {
+                  role: "assistant",
+                  content: [a, b].map((text) => ({
+                    type: "output_text",
+                    text,
+                  })),
+                },
+                ...(followUp ? [message("Done", false)] : []),
+              ],
+            });
+            const body = replay(
+              `left ${fixture.slice(0, cut)}`,
+              `${fixture.slice(cut)}; right`,
+            );
+            return (
+              (await deliver(body)) ===
+              JSON.stringify(replay("left [REDACTED]", "[REDACTED]; right"))
+            );
+          },
+        ),
+        { numRuns: 40 },
+      );
       if (
         (await deliver(scalar(quoted))) !==
         JSON.stringify(scalar('"[REDACTED]"'))
@@ -505,42 +574,6 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
         )
           wrong.push(`summary at ${position}`);
       }
-      const replies = (text: string) => [
-        message(text.slice(0, 12), true),
-        message(text.slice(12), true),
-      ];
-      const transcript = (text: string) =>
-        JSON.stringify({ messages: replies(text) });
-      const arrayControl = scalar(
-        JSON.stringify([
-          ...replies("ordinary reply"),
-          { role: "user", content: "next" },
-          message(fixture, true),
-        ]),
-      );
-      expect(
-        (await deliver(arrayControl)) ===
-          JSON.stringify(arrayControl).replace(fixture, "[REDACTED]"),
-      ).toBeTrue();
-      const escapeText = (source: string) =>
-        JSON.stringify(source).slice(1, -1);
-      const clean = scalar(escapeText(transcript("ordinary reply")));
-      expect((await deliver(clean)) === JSON.stringify(clean)).toBeTrue();
-      const blocks = (text: string) =>
-        [text.slice(0, 12), text.slice(12)].map((text) => ({
-          type: "text",
-          text,
-        }));
-      for (const source of [
-        JSON.stringify(blocks("ordinary reply")),
-        `log: ${transcript("ordinary reply")}`,
-        `log: ${transcript('quoted "reply" and\na newline')}`,
-        `log: ${JSON.stringify({ messages: [message(fixture.slice(0, 12), true), { role: "user", content: "next" }, message(fixture.slice(12), true)] })}`,
-      ]) {
-        const body = scalar(source);
-        if ((await deliver(body)) !== JSON.stringify(body))
-          wrong.push("transcript control");
-      }
       const wireOnly = "\n" + patterns[0][1].slice(1);
       for (const chat of [true, false]) {
         const schema = (id: string) => {
@@ -562,22 +595,9 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
           wrong.push(`schema ${chat}`);
       }
       const blocked = {
-        bareBlocks: scalar(JSON.stringify(blocks(fixture))),
-        loggedTranscript: scalar(`log: ${transcript(fixture)}`),
-        truncatedTranscript: scalar(transcript(fixture).slice(0, -4)),
-        loggedBlocks: scalar(`log: ${JSON.stringify(blocks(fixture))}`),
         wireOnly: scalar(wireOnly),
         mixedWire: { input: wireOnly, note: fixture },
-        arrayTranscript: scalar(JSON.stringify(replies(fixture))),
-        nestedArrayTranscript: scalar(
-          JSON.stringify({ history: replies(fixture) }),
-        ),
-        escapedArrayTranscript: scalar(
-          escapeText(JSON.stringify(replies(fixture))),
-        ),
         serialized: rawRepeat(hidden),
-        escapedTranscript: scalar(escapeText(transcript(fixture))),
-        twiceEscaped: scalar(escapeText(escapeText(transcript(fixture)))),
         reasoningPair: {
           input: [summary(fixture.slice(0, 12)), summary(fixture.slice(12))],
         },
@@ -593,7 +613,6 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
           input: `password = "${83492576123049}"`,
           note: `{"n":${83492576123049}e30}`,
         },
-        transcript: scalar(transcript(fixture)),
         decodedOnly: call(
           incomplete.replace(
             token,
