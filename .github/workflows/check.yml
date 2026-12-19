@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "23 5 * * 1"
   workflow_dispatch:
     inputs:
       benchmark:
@@ -32,9 +34,10 @@ permissions:
 
 jobs:
   check:
+    if: github.event_name != 'schedule'
     name: Repository checks
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.engines && 60 || inputs.requests && 45 || inputs.integrations && 25 || 10 }}
+    timeout-minutes: ${{ inputs.engines && 60 || inputs.integrations && 25 || 10 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,16 +51,41 @@ jobs:
         run: nix develop .#evaluation -c just bench-integrations
       - if: inputs.runtime
         run: nix develop .#evaluation -c just bench-runtime
-      - if: inputs.requests
-        run: nix develop -c just bench-requests
-      - name: Compare with the batched outgoing hooks on the same runner
-        if: inputs.requests
-        run: |
-          baseline="$RUNNER_TEMP/batched"
-          mkdir "$baseline"
-          git archive 2cb8a952ef70670b9b16c15c05673c20b8d1a26c | tar -x -C "$baseline"
-          cp tests/scanners/requests.ts "$baseline/tests/scanners/requests.ts"
-          ln -s "$GITHUB_WORKSPACE/node_modules" "$baseline/node_modules"
-          nix develop "path:$baseline" -c bun --no-install "$baseline/tests/scanners/requests.ts"
       - if: inputs.engines
         run: nix develop .#evaluation -c just bench-engines
+
+  requests:
+    if: inputs.requests || github.event_name == 'schedule'
+    name: Outgoing request trends
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - run: nix develop -c just install
+      - name: Measure the selected revision
+        run: |
+          mkdir "$RUNNER_TEMP/requests"
+          nix develop -c env REQUEST_REVISION="$GITHUB_SHA" REQUEST_RESULTS="$RUNNER_TEMP/requests/current.jsonl" just bench-requests
+      - name: Run the same workloads against main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          base="$RUNNER_TEMP/main"
+          mkdir "$base"
+          revision=$(git rev-parse refs/remotes/origin/main)
+          git archive "$revision" | tar -x -C "$base"
+          cp tests/scanners/requests.ts "$base/tests/scanners/requests.ts"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$base/node_modules"
+          nix develop "path:$base" -c env REQUEST_REVISION="$revision" REQUEST_RESULTS="$RUNNER_TEMP/requests/main.jsonl" bun --no-install "$base/tests/scanners/requests.ts"
+      - name: Report changes without gating on host speed
+        run: nix develop -c bun --no-install tests/scanners/request-report.ts "$RUNNER_TEMP/requests"/*.jsonl >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: outgoing-requests-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/requests/*.jsonl
+          if-no-files-found: error
+          retention-days: 90

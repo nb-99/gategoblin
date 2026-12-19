@@ -515,8 +515,22 @@ a fresh Bun client and production helper. Readiness and three warmups precede
 large result or history intact. Each delivery must match the expected bytes.
 Compare `full` with `marked` to isolate reuse. Both redact the same input,
 but `full` repeats every standalone check during verification.
-The workflow also runs the harness against the batched source and helper
-at `2cb8a95` on the same runner.
+On a branch, the workflow runs the same workloads against `main` on the
+same runner. On `main`, manually or each Monday, it compares against the
+[recorded measurements](tests/scanners/request-baseline.ts) from `75ba6c3`
+on [Linux x86-64](https://github.com/nb-99/gategoblin/actions/runs/50543195421)
+(AMD EPYC 9V45) and macOS ARM64 (Apple M4 Pro). Both used Bun 1.4.5 and
+Betterleaks 2.0.3. The scheduled job runs on Linux.
+
+To compare a clean checkout with the recorded results locally, run these
+commands inside `nix develop` on either recorded platform:
+
+```sh
+results=$(mktemp)
+REQUEST_REVISION=$(git rev-parse HEAD) REQUEST_RESULTS="$results" just bench-requests
+bun --no-install tests/scanners/request-report.ts "$results"
+rm "$results"
+```
 
 Latency covers the whole trial, including reading the replacement HTTP body.
 The burst starts five requests together. Wire bytes describe one request.
@@ -538,6 +552,37 @@ It reports the largest clean request delivered in that series. For a burst,
 all five must arrive. Compare refusal counts alongside burst latency.
 The [#52](https://github.com/nb-99/gategoblin/issues/52) reference at
 `2cb8a95` delivered four of five 3,072-row results per trial.
+
+#### Check outgoing regressions
+
+Required [tests](tests/scanners/requests.test.ts) run one untimed trial per
+case with the real helper. They check exact deliveries, the recorded size
+floors and byte ceilings, zero retries and one exchange per clean request
+or two per edit. They also check how many standalone bytes the helper skips
+during verification. The clean repeated JSON budget is under twice the wire
+size. The [large file tests](tests/scanner-runtime.test.ts) allow three
+times the wire size per pass for a 2.52 MiB file with distinct rows. They
+also check delivery of five concurrent 2 MiB files on each transport.
+
+Read the outgoing job summary before downloading the JSON Lines artifact
+(90 days). Investigate any refusal, retry or budget violation. Recheck a
+median increase over 15% or a rise over 20% in p95, short-scan wall p95 or
+peak RSS on the same runner. Host speed and memory never gate a PR. Each
+file starts with the revision, host and sampling details. To compare runs,
+match rows by `route`, `shape` and `mode`. Update a baseline only with a
+reviewed explanation and new measurements on both hosts.
+
+Keep the stretch goals separate from regression thresholds. Aim for 2–3×
+lower clean JSON p95 and 2× lower marked JSON and history p95 relative to
+`2cb8a95`. The table shows that reference in milliseconds, clean / marked.
+Aim for client burst peaks of at most 270 MiB for HTTP and 220 MiB for
+WebSocket. Linux reached 339.7 and 222.8 MiB. Keep the helper below 80 MiB.
+It peaked at 38.5 MiB on Linux and 62.4 MiB on macOS in clean and marked trials.
+
+| Workload  |    Linux HTTP | Linux WebSocket |    macOS HTTP | macOS WebSocket |
+| --------- | ------------: | --------------: | ------------: | --------------: |
+| JSON      | 42.20 / 77.98 |   28.49 / 71.15 | 21.01 / 44.23 |   17.77 / 40.54 |
+| 810 reads | 12.80 / 26.96 |    9.46 / 24.54 |  7.00 / 13.18 |    6.00 / 10.98 |
 
 ### Auxiliary model calls
 
