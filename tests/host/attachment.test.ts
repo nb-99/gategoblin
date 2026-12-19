@@ -12,7 +12,8 @@ test("the decoded UTF-8 byte budget applies to raw, mixed and base64 text", asyn
         `data:text/plain,café ${encodeURIComponent(`🗝 ${value}`)}`,
         `data:text/plain;charset=utf-8;base64,${Buffer.from(text).toString("base64")}`,
       ]) {
-        if (inlineText(uri, bytes) !== text) return false;
+        const body = inlineText(uri, bytes);
+        if (body.text !== text || body.plain !== text) return false;
         expect(() => inlineText(uri, bytes - 1)).toThrow();
       }
       return true;
