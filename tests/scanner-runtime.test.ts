@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import * as fc from "fast-check";
 import { createSqliteHistoryStore } from "../src/adapters/diagnostics/sqlite-history.ts";
 import { registerRequestScreening } from "../src/adapters/opencode/requests.ts";
+import { screenPrompt } from "../src/adapters/opencode/server.ts";
 import { jsonSnapshot } from "../src/adapters/opencode/tool-json.ts";
 import {
   registerToolScreening,
@@ -1160,6 +1161,39 @@ test("tool blocks protect every marker split and both ways clients join text", a
       other.slice(2),
     ]);
     expect(inconsistent.kind).toBe("failed");
+  } finally {
+    await scanner.close();
+  }
+});
+
+test("styled bodies retain their neighbors without joining the end of a log to its own beginning", async () => {
+  const diagnostics = createDiagnostics();
+  const scanner = createScanner({ binary, diagnostics });
+  const lines = multiline.split("\n");
+  const end = lines.pop()!;
+  const reversed = `${end}\n${lines.join("\n")}\x1b[m`;
+  const uri = `data:text/plain,${encodeURIComponent(reversed)}`;
+  const value = createHash("sha256")
+    .update("example-16")
+    .digest("base64url")
+    .slice(0, 24);
+  const prompt = {
+    text: `Compare ${fixture} and ${value}`,
+    files: [{ uri: `data:text/plain,%1B%5B31mtoken%1B%5Bm%20%3D%20${value}` }],
+  };
+  try {
+    const file = { uri };
+    await screenPrompt(
+      { prompt: { text: "Inspect the log", files: [file] } },
+      scanner,
+    );
+    expect(file.uri === uri).toBeTrue();
+    await screenPrompt({ prompt }, scanner);
+    expect(prompt.text === "Compare [REDACTED] and [REDACTED]").toBeTrue();
+    expect(diagnostics.snapshot()).toMatchObject([
+      { outcome: "clean", fieldsScanned: 3, attempts: 1 },
+      { outcome: "redacted", fieldsScanned: 3, attempts: 1 },
+    ]);
   } finally {
     await scanner.close();
   }

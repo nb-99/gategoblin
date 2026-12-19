@@ -23,6 +23,32 @@ export function unstyled(text: string) {
   return text.replace(/\x1b\[[\d;]*m(?:\x1b\[K)?/g, "");
 }
 
+export function checkedText(text: string) {
+  const plain = unstyled(text);
+  if (
+    /[\x00-\x08\x0e-\x1f]/.test(plain) ||
+    hasMediaSignature(text) ||
+    (plain !== text && hasMediaSignature(plain))
+  )
+    throw new Error(
+      "Remove media and unsupported terminal controls from inline text.",
+    );
+  // ESC is the only remaining control counted by OpenCode's isText.
+  // Above 30% it can classify even a valid UTF-8 log as binary or PDF.
+  if (plain !== text) {
+    const limit = Buffer.byteLength(text) * 0.3;
+    let count = 0;
+    for (
+      let i = text.indexOf("\x1b");
+      i !== -1;
+      i = text.indexOf("\x1b", i + 1)
+    )
+      if (++count > limit)
+        throw new Error("Remove excessive styling from the inline text.");
+  }
+  return { text, plain };
+}
+
 export function inlineText(uri: string, remaining: number) {
   const match = header.exec(uri);
   if (!match || !uri.startsWith("data:"))
@@ -55,8 +81,8 @@ export function inlineText(uri: string, remaining: number) {
     if (bytes > remaining)
       throw new Error("Reduce the prompt and its attachments to 8 MiB.");
   }
+  let text: string;
   try {
-    let text: string;
     if (base64) {
       const bytes = Buffer.from(payload, "base64");
       if (
@@ -70,17 +96,9 @@ export function inlineText(uri: string, remaining: number) {
       text = firstEscape < 0 ? payload : decodeURIComponent(payload);
       if (!text.isWellFormed()) throw new Error();
     }
-    const plain = unstyled(text);
-    if (
-      !/[\x00-\x08\x0e-\x1f]/.test(plain) &&
-      !hasMediaSignature(text) &&
-      (plain === text || !hasMediaSignature(plain))
-    )
-      return { text, plain };
   } catch {
     // Never echo an untrusted URI or a decoder error to the host.
+    throw new Error("Use percent-encoded or base64 UTF-8 text.");
   }
-  throw new Error(
-    "Use percent-encoded or base64 UTF-8 text. Remove binary data and unsupported terminal controls.",
-  );
+  return checkedText(text);
 }

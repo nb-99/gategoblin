@@ -240,6 +240,7 @@ test("admission screens inline text before the inbox, history and provider", asy
   const split = `failed: ${highlight(fileMarker.slice(0, 7))}${fileMarker.slice(7)}`;
   // Only the unstyled view sees both markers, so the edits disagree.
   const mixed = `${failure}\n${split}`;
+  const pdf = "x%PDF-1.4\n%âãÏÓ\n";
   const input = {
     text: `Compare ${promptMarker} with ghp_example.`,
     files: [
@@ -262,6 +263,10 @@ test("admission screens inline text before the inbox, history and provider", asy
       { name: "error.log", uri: `data:text/plain;base64,${base64(failure)}` },
       { name: "split.log", uri: `data:text/plain;base64,${base64(split)}` },
       { name: "mixed.log", uri: `data:text/plain;base64,${base64(mixed)}` },
+      {
+        name: "source.log",
+        uri: `data:text/plain;base64,${base64(pdf + log)}`,
+      },
     ],
   };
   const text = "Compare [REDACTED] with ghp_example.";
@@ -278,6 +283,7 @@ test("admission screens inline text before the inbox, history and provider", asy
     { name: "error.log", content: failure.replace(fileMarker, "[REDACTED]") },
     { name: "split.log", content: "failed: [REDACTED]" },
     { name: "mixed.log", content: "[REDACTED]" },
+    { name: "source.log", content: pdf + log },
   ];
   const recovery = "New request after scanner recovery.";
   function clean(value: unknown) {
@@ -363,6 +369,15 @@ test("admission screens inline text before the inbox, history and provider", asy
       const inline = input.files[0]!;
       const lines = multiline.split("\n");
       const end = lines.pop()!;
+      const start = lines.join("\n").replace("BEGIN", highlight("BEGIN"));
+      await blocked(
+        api(`${rejected}/prompt`, {
+          text: "Review both logs.",
+          files: [start, end].map((body) => ({
+            uri: `data:text/plain;base64,${base64(body)}`,
+          })),
+        }),
+      );
       await blocked(
         api(`${rejected}/prompt`, {
           text: lines.join("\n"),
@@ -380,6 +395,12 @@ test("admission screens inline text before the inbox, history and provider", asy
         { uri: "data:text/plain,%1B%5B31m%1B%5B2K" },
         { uri: "data:text/plain,%1B%5B31" },
         { uri: "data:text/plain,%1B%5B31m%25PDF-1.4" },
+        { uri: `data:text/plain;base64,${base64("\x1b[m".repeat(64))}` },
+        { uri: `data:text/plain;base64,${base64(pdf + "\x1b[m".repeat(64))}` },
+        // Shortening the marker pushes ESC bytes above the host's text limit.
+        {
+          uri: `data:text/plain;base64,${base64(pdf + promptMarker + "\n" + "\x1b[m".repeat(120))}`,
+        },
         { uri: "data:text/plain,%25PDF-1.4%20example" },
         { uri: `data:text/plain;base64,${base64("GIF89a example")}` },
         { uri: "data:text/plain,RIFF1234WAVE" },

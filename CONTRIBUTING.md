@@ -279,8 +279,10 @@ at the inbox, the loopback provider and in history after restart. GateGoblin
 screens the prompt, file names, descriptions and decoded file contents.
 GateGoblin validates all fields before queuing one request. The scanner checks
 each field separately to preserve its detection context and the original
-fields together to detect repeats. This can double scan time for large files.
-Both passes share the five-second attempt limit and the scanner's match limit.
+fields together to detect repeats. If a file contains styling, the scanner
+also checks the fields together with each unstyled body in its original
+position. The two views never join to each other. All checks run in one
+queue turn and share the five-second attempt limit.
 GateGoblin blocks the submission if a finding crosses a field boundary or
 the combined scan fails to reproduce any individual finding exactly.
 
@@ -289,15 +291,19 @@ GateGoblin accepts ANSI styling (`ESC [` followed by digits or semicolons and
 `m`), including the optional `ESC [ K` that GNU grep adds after each code.
 GateGoblin checks both the original and unstyled text. It keeps
 clean files unchanged. If only the unstyled copy needs redaction, it sends
-that edited copy. If both edits disagree, it replaces the file body with
-`[REDACTED]`. The extra copy counts toward the byte limit. The prompt and up
+that edited copy. For identical fields such as the prompt, if only one view
+finds additional repeats, GateGoblin keeps that edit. If the edits conflict,
+it replaces the field with `[REDACTED]`. Each extra body counts toward the
+byte limit before GateGoblin decodes the next file. The prompt and up
 to four fields per file use at most 129 fields.
 Use percent encoding or canonical base64. The optional `;charset=utf-8`
 precedes `;base64`. All fields share 15 seconds and an 8 MiB limit, including
 one newline byte between decoded fields for the combined scan.
 
 OpenCode detects media from the bytes even when a file declares `text/plain`.
-GateGoblin rejects media signatures such as `%PDF-` and `GIF89a`. When updating
+GateGoblin checks original and edited bodies for media signatures such as
+`%PDF-` and `GIF89a`. It rejects logs where escape bytes exceed 30% of the
+UTF-8 bytes, since OpenCode can classify those logs as binary. When updating
 the host, compare its [file](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/mime.ts)
 and [media](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/ai/src/utils/media-type.ts)
 checks with the [inline decoder](src/adapters/opencode/attachment.ts).
