@@ -203,10 +203,11 @@ test("verification checks current trust and joined repeats even for unchanged fi
   });
   try {
     const first = await scanner.screenRequestFields([token, fixture, other]);
-    expect(first.kind).toBe("redacted");
+    if (first.kind !== "redacted" || !first.proof)
+      throw new Error("Missing verification proof");
     const verification = scanner.screenRequestFields(
       [token, fixture, `token = "${token}"`],
-      { verify: first },
+      { verify: first.proof },
     );
     verified.clear();
     const result = await verification;
@@ -1248,6 +1249,29 @@ test("one model batch covers contextual repeats across a full history and reject
     expect(diagnostics.snapshot()).toMatchObject([
       { outcome: "redacted", fieldsScanned: 4096, attempts: 1 },
       { outcome: "field-limit", fieldsScanned: 0, attempts: 0 },
+    ]);
+  } finally {
+    await scanner.close();
+  }
+});
+
+test("a model batch stops at the finding limit before scanning the dense wire", async () => {
+  const diagnostics = createDiagnostics();
+  const scanner = createScanner({ binary, diagnostics });
+  try {
+    const lines = (fixture + "\n").repeat(35_000);
+    const pending = scanner.screenRequestFields([
+      `context\n${lines}`,
+      "",
+      lines,
+      JSON.stringify({ input: lines }),
+    ]);
+    const next = scanner.screen("content", ["next"]);
+    expect((await pending).kind).toBe("failed");
+    expect(await next).toEqual({ kind: "clean", text: "next" });
+    expect(diagnostics.snapshot()).toMatchObject([
+      { outcome: "failed", attempts: 1, fieldsScanned: 2 },
+      { outcome: "clean", attempts: 1, fieldsScanned: 1 },
     ]);
   } finally {
     await scanner.close();

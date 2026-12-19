@@ -91,6 +91,7 @@ async function measure(
 ) {
   const width = shape === "burst" ? 5 : 1;
   const hooks = new Map<string, (event: unknown) => Promise<void>>();
+  let measureFields = false;
   let calls = 0,
     bytes = 0,
     reused = 0,
@@ -123,7 +124,7 @@ async function measure(
           if (input !== probe) {
             calls++;
             bytes += reply.bytes.length;
-            if (reuse && typeof input !== "string")
+            if (measureFields && reuse && typeof input !== "string")
               for (const field of input)
                 if (reuse.has(field)) reused += Buffer.byteLength(field);
           }
@@ -155,7 +156,7 @@ async function measure(
                 }
               : options,
           );
-          if (result.kind !== "failed")
+          if (measureFields && result.kind !== "failed")
             reserved += fields.reduce(
               (n, field) => n + Buffer.byteLength(field) + 1,
               -1,
@@ -241,9 +242,12 @@ async function measure(
         : payload(route, shape, sizes[shape], "[REDACTED]");
     const times: number[] = [];
     let refused = 0;
+    let expectedMissing = 0;
     for (let i = -warmups; i < repetitions; i++) {
-      if (i === 0)
-        calls = bytes = reused = reserved = retries = delayed = refused = 0;
+      // Each trial submits identical bytes. Size fields only in the last
+      // warmup to avoid timing an extra traversal of every request view.
+      measureFields = i === -1;
+      if (i === 0) calls = bytes = retries = delayed = refused = 0;
       const start = performance.now();
       const before = overloads;
       const short = Bun.sleep(1).then(() => scanner.screen("content", [probe]));
@@ -257,6 +261,9 @@ async function measure(
       const missing = results.filter((ok) => !ok).length;
       if (failures || missing !== overloads - before || missing === width)
         throw new Error("Unexpected delivery failure");
+      if (measureFields) expectedMissing = missing;
+      if (i >= 0 && missing !== expectedMissing)
+        throw new Error("Inconsistent batch admission");
       refused += missing;
       if (i >= 0) times.push(elapsed);
     }
@@ -271,14 +278,14 @@ async function measure(
       width,
       median(times).toFixed(2),
       p95.toFixed(2),
-      reserved / repetitions,
+      reserved,
       calls / repetitions,
       bytes / repetitions,
       (process.resourceUsage().maxRSS / 1024).toFixed(1),
       retries,
       refused,
       delayed,
-      reused / repetitions,
+      reused,
     );
   } finally {
     await scanner.close();

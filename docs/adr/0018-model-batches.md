@@ -42,9 +42,10 @@ attempt starts from scratch.
 
 Ship the helper and plugin together. Keep the existing byte limits. For
 model batches, refine [partial accounting](0015-scan-timing.md): count
-nonempty standalone checks only after a complete reply. Reused checks and
-interrupted batches add zero. A zero count can accompany substantial scan
-time. Keep per-field accounting for separate exchanges.
+nonempty standalone checks only after a complete reply. On overflow, stop
+and report how far the helper got. Reused checks and interrupted batches
+add zero. A zero count can accompany substantial scan time. Keep per-field
+accounting for separate exchanges.
 
 ## Confirmation
 

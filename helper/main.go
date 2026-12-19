@@ -20,7 +20,7 @@ const (
 	batchFlag       = 1 << 31
 	reuseStandalone = 1 << 31
 	maxFields       = 4096
-	rejectedBatch   = 0xffffffff
+	rejectedBatch   = 1 << 31
 )
 
 var (
@@ -109,13 +109,13 @@ func serve(redactor *redact.Redactor, r io.Reader, w io.Writer) error {
 			input = string(payload)
 		}
 
-		spans, ok, err := scanFields(redactor, input, sizes)
+		spans, rejectedAt, err := scanFields(redactor, input, sizes)
 		if err != nil {
 			return err
 		}
-		if !ok {
-			// Inconsistent detection is a refusal, not a broken helper.
-			err = binary.Write(out, binary.BigEndian, [3]uint32{id, encoded, rejectedBatch})
+		if rejectedAt != 0 {
+			// A refusal confirms only the prefix that the helper checked.
+			err = binary.Write(out, binary.BigEndian, [3]uint32{id, encoded, rejectedBatch | uint32(rejectedAt)})
 		} else {
 			err = writeResponse(out, id, encoded, spans)
 		}
@@ -130,45 +130,42 @@ func serve(redactor *redact.Redactor, r io.Reader, w io.Writer) error {
 
 // Every standalone finding must survive at its exact offset in the combined
 // scan. Only then can the caller rely on its literal repeats and apply trust.
-func scanFields(r *redact.Redactor, input string, sizes []uint32) ([]scan.Span, bool, error) {
+func scanFields(r *redact.Redactor, input string, sizes []uint32) ([]scan.Span, int, error) {
 	if len(sizes) == 0 {
 		spans, err := r.Spans(input)
-		return spans, true, err
+		return spans, 0, err
 	}
 	var individual []scan.Span
-	overflow := false
 	start := 0
 	for i, encoded := range sizes {
 		size := encoded &^ reuseStandalone
 		end := start + int(size)
 		if i+1 == len(sizes) {
 			if end != len(input) {
-				return nil, false, errInvalidBatch
+				return nil, 0, errInvalidBatch
 			}
 		} else if end >= len(input) || input[end] != '\n' {
-			return nil, false, errInvalidBatch
+			return nil, 0, errInvalidBatch
 		}
 		// The client can prove an unchanged standalone check was empty.
 		// The complete joined scan below still checks contextual repeats.
 		if size > 0 && encoded&reuseStandalone == 0 {
 			spans, err := r.Spans(input[start:end])
 			if err != nil {
-				return nil, false, err
+				return nil, 0, err
 			}
 			if len(individual)+len(spans) > maxSpans {
-				overflow = true
-			} else if !overflow {
-				for _, span := range spans {
-					span.Start += start
-					span.End += start
-					individual = append(individual, span)
-				}
+				// The frame is already consumed. Do not scan the remaining
+				// fields, especially the potentially dense single-line wire.
+				return nil, i + 1, nil
+			}
+			for _, span := range spans {
+				span.Start += start
+				span.End += start
+				individual = append(individual, span)
 			}
 		}
 		start = end + 1
-	}
-	if overflow {
-		return nil, false, nil
 	}
 	combined, err := r.Spans(input)
 	for _, span := range combined {
@@ -176,7 +173,10 @@ func scanFields(r *redact.Redactor, input string, sizes []uint32) ([]scan.Span, 
 			individual = individual[1:]
 		}
 	}
-	return combined, len(individual) == 0, err
+	if len(individual) != 0 {
+		return nil, len(sizes), err
+	}
+	return combined, 0, err
 }
 
 func writeResponse(w io.Writer, id, origLen uint32, spans []scan.Span) error {

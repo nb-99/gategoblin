@@ -12,9 +12,13 @@ const BATCH_FLAG = 0x80000000;
 // In a field length (not the frame length), this bit skips only the
 // standalone scan. The field is always part of the complete joined scan.
 const REUSE_STANDALONE = 0x80000000;
-const REJECTED_BATCH = 0xffffffff;
+const REJECTED_BATCH = 0x80000000;
 type Reply = Findings &
-  ({ batch?: never } | { batch: "verified" } | { batch: "rejected" });
+  (
+    | { batch?: never }
+    | { batch: "verified" }
+    | { batch: "rejected"; prefix: number }
+  );
 
 export interface HelperTransport {
   scan(
@@ -34,7 +38,7 @@ interface ActiveScan {
   body: Buffer | undefined;
   bodyOffset: number;
   spanCount: number;
-  resolve: (spans: readonly ByteSpan[] | null) => void;
+  resolve: (spans: readonly ByteSpan[] | number) => void;
   reject: (error: Error) => void;
 }
 
@@ -194,10 +198,10 @@ export function startHelper(binary: string): HelperTransport {
       if (id !== current.id || length !== current.encodedLength) {
         return new Error("Invalid response header");
       }
-      if (length >= BATCH_FLAG && count === REJECTED_BATCH) {
+      if (length >= BATCH_FLAG && count > REJECTED_BATCH) {
         if (chunk.length) return new Error("Excess response data");
         active = undefined;
-        current.resolve(null);
+        current.resolve(count - REJECTED_BATCH);
         return;
       }
       if (count > MAX_SPANS) return new Error("Invalid response header");
@@ -278,7 +282,7 @@ export function startHelper(binary: string): HelperTransport {
       );
       sequence = nextId;
       busy = true;
-      const response = new Promise<readonly ByteSpan[] | null>(
+      const response = new Promise<readonly ByteSpan[] | number>(
         (resolve, reject) => {
           active = {
             id: nextId,
@@ -301,7 +305,15 @@ export function startHelper(binary: string): HelperTransport {
         ]);
         // Extra output can retire the helper after parsing but before flush.
         if (closed) throw new Error("Helper closed");
-        if (!spans) return { bytes: payload, spans: [], batch: "rejected" };
+        if (typeof spans === "number") {
+          if (spans > input.length) throw new Error("Invalid response header");
+          return {
+            bytes: payload,
+            spans: [],
+            batch: "rejected",
+            prefix: spans,
+          };
+        }
         return {
           bytes: payload,
           spans,

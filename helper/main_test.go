@@ -137,7 +137,7 @@ func TestFieldBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got [10]uint32
-	want := [10]uint32{7, batchFlag | 14, rejectedBatch, 7, batchFlag | 28, 2, 0, 10, 18, 28}
+	want := [10]uint32{7, batchFlag | 14, rejectedBatch | 2, 7, batchFlag | 28, 2, 0, 10, 18, 28}
 	if err := binary.Read(&out, binary.BigEndian, &got); err != nil || got != want || out.Len() != 0 {
 		t.Fatalf("unexpected batch responses %v, %v", got, err)
 	}
