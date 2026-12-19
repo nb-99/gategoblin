@@ -22,18 +22,30 @@ text joins. Admit ordinary results within the existing limits.
   long sessions.
 - Formatting only decoded documents still exceeded the budget with distinct
   rows in the 2.52 MiB probe.
-- Use each document's own serialization when it represents the decoded
-  structure exactly. Formatting can affect detection, so compare outcomes.
+- Reusing JSON with equivalent whitespace lost findings. Two line breaks
+  before a colon hid an assignment. A note on the same line could suppress it.
+- A separate formatting pass adds a helper exchange and separates the
+  assignment from copies elsewhere in the request.
+- Select extra context using the pinned scanner's keywords. This keeps one
+  batch but ties the layout choice to the rule set.
 
 ## Decision outcome
 
 Propose using the wire and embedded JSON strings as structured context.
 Require the wire to round-trip exactly. Reject lost members in embedded
-documents. If the only difference is JSON whitespace, use the embedded
-text itself. Otherwise include a formatted decoded view. An escaped key
-can establish that an otherwise ordinary value is a credential. Also format
-members whose leading whitespace includes a line break. The scanner needs
-the real line break between the assignment and its value.
+documents. Include a formatted document if decoding changes a key or value,
+or if a colon has whitespace before it or more than a single ordinary space
+after it. Some rules limit assignment spacing even without a line filter.
+
+For other documents, format subtrees whose keys contain keywords from
+Betterleaks filters that inspect surrounding lines. Include a preceding
+label with its `value` member or the next array element. Check for keywords
+near the end of a label, allowing the pinned rules' 20-character suffix.
+Scan the whole string. Group adjacent assignments without copying shared
+values twice. Only the first array element sits next to a parent label. Walk all
+elements for their own assignments. Keep members whose values start with a
+line break in the formatted view too. Restore real line breaks in that view.
+Betterleaks decides what to redact.
 
 Keep distinct decoded strings and keys, numeric repeats, decoded fragments
 and provider text joins in the [same batch](0018-model-batches.md). Verify
@@ -42,8 +54,9 @@ because they can contain dynamic JavaScript objects.
 
 ## Consequences
 
-The helper receives less text. A whitespace-sensitive rule may behave
-differently on compact JSON. Single fields and the joined scan still have
+The helper receives less text. A keyword in an ordinary key can still add
+a large subtree. Selective formatting cannot guarantee equivalent results
+for every layout. Single fields and the joined scan still have
 to agree on every standalone finding. Distinct keys and values can exhaust
 the 4,096-field limit before the byte limit.
 
@@ -51,8 +64,11 @@ the 4,096-field limit before the byte limit.
 
 Compare both hooks with `2cb8a95` on the same inputs. Reject a lost finding,
 changed fixture decision or ambiguous edit that reaches the provider. Check
-escaped keys, leading line breaks and copies outside embedded documents in
-the [runtime tests](../../tests/scanner-runtime.test.ts).
+escaped keys, structural whitespace, parent and sibling labels, unrelated
+members and copies outside embedded documents in the
+[runtime tests](../../tests/scanner-runtime.test.ts). Compare the keyword
+list with the pinned [scanner configuration](../../tests/scanners/requests.test.ts).
+Recheck the filters and assignment forms on scanner upgrades.
 Require byte-exact clean delivery and verified redaction with distinct rows
 above 2.52 MiB and five concurrent 2 MiB requests. Include a trailing newline,
-indented JSON and multiline rows.
+indented JSON, multiline rows, an `authors` array and API logs.

@@ -541,24 +541,51 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
       const http = transport === "http.request";
       const line =
         "Build completed. The report is available for review. ".repeat(13);
+      const contextual = createHash("sha256")
+        .update("example-16")
+        .digest("base64url")
+        .slice(0, 24);
       async function deliver(
         rows: number,
         id: number,
         marked: boolean,
-        format: "compact" | "file" | "pretty" | "multiline",
+        format:
+          "compact" | "file" | "pretty" | "multiline" | "authors" | "logs",
       ) {
         const text = format === "multiline" ? line.replace(". ", ".\n") : line;
         const output =
           JSON.stringify(
             {
-              rows: Array.from({ length: rows }, (_, i) => ({
-                result: text + `${id}-${i}`,
-                status: "ok",
-              })),
+              [format === "authors" ? "authors" : "rows"]: Array.from(
+                { length: rows },
+                (_, i) =>
+                  format === "logs"
+                    ? `GET /api/v1/items/${i} ${text.replace("The report", "The API report")} Status 200`
+                    : {
+                        result: text + `${id}-${i}`,
+                        status: "ok",
+                      },
+              ),
+              ...(marked && {
+                note: "--mount=type=secret,",
+                token: contextual,
+              }),
             },
             null,
             format === "pretty" ? 2 : 0,
           ) + (format === "file" ? "\n" : "");
+        const wireBytes = await send(output, marked);
+        expect(wireBytes).toBeGreaterThan(
+          (rows === 3650 ? 2.52 : 2) * 1024 ** 2,
+        );
+        // The single marked requests run sequentially before the burst.
+        if (rows === 3650) {
+          expect(passes).toHaveLength(2);
+          expect(Math.max(...passes)).toBeLessThanOrEqual(3 * wireBytes);
+          passes.length = 0;
+        }
+      }
+      async function send(output: string, marked: boolean) {
         const user = {
           role: "user",
           content: marked ? fixture : "Review café",
@@ -572,17 +599,18 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
                 ],
               }
             : {
+                instructions: "Summarize the API report.",
                 input: [
                   user,
                   { type: "function_call_output", call_id: "read", output },
                 ],
               },
         );
-        const wireBytes = Buffer.byteLength(wire);
-        expect(wireBytes).toBeGreaterThan(
-          (rows === 3650 ? 2.52 : 2) * 1024 ** 2,
-        );
-        const expected = marked ? wire.replace(fixture, "[REDACTED]") : wire;
+        const expected = marked
+          ? wire
+              .replace(fixture, "[REDACTED]")
+              .replace(contextual, "[REDACTED]")
+          : wire;
         if (http) {
           const event: { request: Request; response?: Response } = {
             request: new Request("http://127.0.0.1/v1/chat/completions", {
@@ -592,29 +620,52 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
             }),
           };
           await run(event);
-          if (event.response || (await event.request.text()) !== expected)
-            return false;
+          expect(
+            !event.response && (await event.request.text()) === expected,
+          ).toBeTrue();
         } else {
           const event = { frame: wire };
           await run(event);
-          if (event.frame !== expected) return false;
+          expect(event.frame === expected).toBeTrue();
         }
-        // The single marked requests run sequentially before the burst.
-        if (rows === 3650) {
-          expect(passes).toHaveLength(2);
-          expect(Math.max(...passes)).toBeLessThanOrEqual(3 * wireBytes);
-          passes.length = 0;
-        }
-        return true;
+        return Buffer.byteLength(wire);
       }
-      for (const format of ["compact", "file", "pretty", "multiline"] as const)
-        expect(await deliver(3650, 0, true, format)).toBeTrue();
-      const burst = await Promise.all(
+      for (const format of [
+        "compact",
+        "file",
+        "pretty",
+        "multiline",
+        "authors",
+        "logs",
+      ] as const)
+        await deliver(3650, 0, true, format);
+      await Promise.all(
         (["file", "pretty", "multiline", "compact", "file"] as const).map(
           (format, i) => deliver(2900, i, i === 0, format),
         ),
       );
-      expect(burst.every(Boolean)).toBeTrue();
+      // A selected label is also a value. Repeating it in every adjacent
+      // pair can exceed the value limit well before the byte limit.
+      for (const data of [
+        Array.from({ length: 15_000 }, (_, value) => ({ key: "api", value })),
+        Array.from({ length: 44_000 }, (_, i) => (i % 3 ? "api" : "val")),
+        Array<unknown>(10_000).fill({
+          api_version: "v1",
+          auth_mode: "none",
+          access_level: "ro",
+          key_type: "ed25519",
+          token_count: 42,
+        }),
+      ])
+        await send(JSON.stringify(data), false);
+      // A parent label already covers the first array element, even if it
+      // contains another label. Do not copy the payload once per level.
+      let nested: unknown = "x".repeat(64 * 1024);
+      for (let i = 0; i < 5; i++) nested = { api: [nested] };
+      passes.length = 0;
+      const bytes = await send(JSON.stringify(nested), false);
+      expect(passes).toHaveLength(1);
+      expect(passes[0]).toBeLessThan(5 * bytes);
     } finally {
       await scanner.close();
     }
@@ -743,6 +794,65 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
       const scalar = (value: string) => ({
         messages: [{ role: "tool", tool_call_id: "call_1", content: value }],
       });
+      // Equal JSON values can produce different findings when an assignment
+      // spans lines or shares a line with an unrelated member.
+      const assignments = {
+        whitespace: (value: string) => `{"token"\n\n:"${value}"}`,
+        ancestor: (value: string) => ({ token: { value: `\n${value}` } }),
+        sibling: (value: string) => ({ name: "token", value: `\n${value}` }),
+        array: (value: string) => [{ name: "token", value: `\n${value}` }],
+        pair: (value: string) => ["token", `\n${value}`],
+        first: (value: string) => ({
+          token: [{ value: `\n${value}` }, { value: "demo" }],
+        }),
+        later: (value: string) => ({
+          authors: [{ name: "demo" }, { name: "token", value: `\n${value}` }],
+        }),
+        unrelated: (value: string) => ({
+          note: "--mount=type=secret,",
+          token: value,
+        }),
+      };
+      for (const [label, build] of Object.entries(assignments)) {
+        for (const [placement, wrap] of Object.entries({
+          tool: (value: string) => {
+            const data = build(value);
+            return scalar(
+              typeof data === "string" ? data : JSON.stringify(data),
+            );
+          },
+          metadata: (value: string) => ({ metadata: build(value) }),
+        })) {
+          for (const [input, expected] of [
+            [token, "[REDACTED]"],
+            ["demo", "demo"],
+          ] as const) {
+            if (
+              (await deliver({ ...wrap(input), copy: input })) !==
+              JSON.stringify({ ...wrap(expected), copy: expected })
+            )
+              wrong.push(
+                `${placement} ${label} ${input === token ? "marked" : "control"}`,
+              );
+          }
+        }
+      }
+      // This provider rule limits spacing but has no line filter.
+      const uuid = createHash("sha256")
+        .update("GateGoblin fixture")
+        .digest("hex")
+        .replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/, "$1-$2-4$3-8$4-$5");
+      for (const separator of ["      : ", ":        "]) {
+        const aligned = (value: string) =>
+          scalar(`{\n  "heroku"${separator}"${value}"\n}\n`);
+        expect(
+          (await deliver(aligned(uuid))) ===
+            JSON.stringify(aligned("[REDACTED]")),
+        ).toBeTrue();
+        expect(
+          (await deliver(aligned("demo"))) === JSON.stringify(aligned("demo")),
+        ).toBeTrue();
+      }
       for (const prefix of ["\n", "\r\n", " \n  "]) {
         const metadata = (value: string) => ({
           token: prefix + value,
