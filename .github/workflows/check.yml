@@ -50,12 +50,12 @@ jobs:
         run: nix develop .#evaluation -c just bench-runtime
       - if: inputs.requests
         run: nix develop -c just bench-requests
-      - name: Compare with the merged outgoing hooks on the same runner
+      - name: Compare with the batched outgoing hooks on the same runner
         if: inputs.requests
         run: |
-          baseline="$RUNNER_TEMP/issue18"
+          baseline="$RUNNER_TEMP/batched"
           mkdir "$baseline"
-          git archive e7310b4187642af25a129b7ac137f67327ccf888 | tar -x -C "$baseline"
+          git archive 2cb8a952ef70670b9b16c15c05673c20b8d1a26c | tar -x -C "$baseline"
           cp tests/scanners/requests.ts "$baseline/tests/scanners/requests.ts"
           ln -s "$GITHUB_WORKSPACE/node_modules" "$baseline/node_modules"
           nix develop "path:$baseline" -c bun --no-install "$baseline/tests/scanners/requests.ts"

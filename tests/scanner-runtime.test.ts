@@ -401,6 +401,70 @@ test("HTTP readers share a preparation budget and return capacity on every exit"
   }
 });
 
+test("only one complete model request expands while other callers can cancel or scan", async () => {
+  const { scanner, hooks, session } = requestHooks();
+  const release = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let passes = 0;
+  try {
+    await registerRequestScreening(session, {
+      ...scanner,
+      async screenRequestFields(fields, options) {
+        if (++passes === 1) {
+          started.resolve();
+          await release.promise;
+        }
+        return scanner.screenRequestFields(fields, options);
+      },
+    });
+    const send = hooks.get("experimental.ws.send")!;
+    const first = { frame: JSON.stringify({ input: fixture }) };
+    const active = send(first);
+    await started.promise;
+    const abort = new AbortController();
+    const event: { request: Request; response?: Response } = {
+      request: new Request("http://127.0.0.1/", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ input: "cancel" }),
+        signal: abort.signal,
+      }),
+    };
+    const pending = hooks.get("http.request")!(event);
+    const queued = Array.from({ length: 30 }, (_, i) => ({
+      frame: JSON.stringify({ input: `result ${i}` }),
+    }));
+    const waiting = queued.map(send);
+    expect(await scanner.screen("content", ["short"])).toEqual({
+      kind: "clean",
+      text: "short",
+    });
+    const refused = await send({ frame: "{}" }).catch(
+      (error: unknown) => error,
+    );
+    expect(
+      refused instanceof Error && refused.message.includes("could not verify"),
+    ).toBeTrue();
+    abort.abort();
+    await pending;
+    expect(event.response?.status).toBe(403);
+    const last = send({ frame: "{}" });
+    expect(passes).toBe(1);
+    release.resolve();
+    await Promise.all([active, ...waiting, last]);
+    expect(first.frame).toBe(JSON.stringify({ input: "[REDACTED]" }));
+    expect(
+      queued.every(
+        (e, i) => e.frame === JSON.stringify({ input: `result ${i}` }),
+      ),
+    ).toBeTrue();
+    expect(passes).toBe(33);
+  } finally {
+    release.resolve();
+    await scanner.close();
+  }
+});
+
 test("HTTP replacements preserve transport options and cancellation", async () => {
   const { scanner, hooks, session } = requestHooks();
   try {
@@ -456,6 +520,83 @@ test("HTTP replacements preserve transport options and cancellation", async () =
 });
 
 for (const transport of ["http.request", "experimental.ws.send"]) {
+  test(`${transport} delivers large JSON results and concurrent distinct rows`, async () => {
+    const { scanner, hooks, session } = requestHooks();
+    try {
+      await registerRequestScreening(session, scanner);
+      const run = hooks.get(transport)!;
+      const http = transport === "http.request";
+      const line =
+        "Build completed. The report is available for review. ".repeat(13);
+      async function deliver(
+        rows: number,
+        id: number,
+        marked: boolean,
+        format: "compact" | "file" | "pretty" | "multiline",
+      ) {
+        const text = format === "multiline" ? line.replace(". ", ".\n") : line;
+        const output =
+          JSON.stringify(
+            {
+              rows: Array.from({ length: rows }, (_, i) => ({
+                result: text + `${id}-${i}`,
+                status: "ok",
+              })),
+            },
+            null,
+            format === "pretty" ? 2 : 0,
+          ) + (format === "file" ? "\n" : "");
+        const user = {
+          role: "user",
+          content: marked ? fixture : "Review café",
+        };
+        const wire = JSON.stringify(
+          http
+            ? {
+                messages: [
+                  user,
+                  { role: "tool", tool_call_id: "read", content: output },
+                ],
+              }
+            : {
+                input: [
+                  user,
+                  { type: "function_call_output", call_id: "read", output },
+                ],
+              },
+        );
+        expect(Buffer.byteLength(wire)).toBeGreaterThan(
+          (rows === 3650 ? 2.52 : 2) * 1024 ** 2,
+        );
+        const expected = marked ? wire.replace(fixture, "[REDACTED]") : wire;
+        if (http) {
+          const event: { request: Request; response?: Response } = {
+            request: new Request("http://127.0.0.1/v1/chat/completions", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: wire,
+            }),
+          };
+          await run(event);
+          return !event.response && (await event.request.text()) === expected;
+        }
+        const event = { frame: wire };
+        await run(event);
+        return event.frame === expected;
+      }
+      for (const format of ["compact", "file", "pretty", "multiline"] as const)
+        expect(await deliver(3650, 0, true, format)).toBeTrue();
+      const burst = await Promise.all(
+        (["file", "pretty", "multiline", "compact", "file"] as const).map(
+          (format, i) => deliver(2900, i, i === 0, format),
+        ),
+      );
+      expect(burst.every(Boolean)).toBeTrue();
+    } finally {
+      await scanner.close();
+    }
+  });
+
   test(`${transport} screens split replies and rejects ambiguous history`, async () => {
     const { scanner, hooks, session } = requestHooks();
     const reference = startHelper(binary);
@@ -579,6 +720,38 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
       const scalar = (value: string) => ({
         messages: [{ role: "tool", tool_call_id: "call_1", content: value }],
       });
+      for (const prefix of ["\n", "\r\n", " \n  "]) {
+        const metadata = (value: string) => ({
+          token: prefix + value,
+          copy: value,
+        });
+        for (const wrap of [
+          (value: string) => ({ metadata: metadata(value) }),
+          (value: string) => scalar(JSON.stringify(metadata(value))),
+          (value: string) => call(JSON.stringify(metadata(value))),
+        ]) {
+          expect(
+            (await deliver(wrap(token))) === JSON.stringify(wrap("[REDACTED]")),
+          ).toBeTrue();
+          expect(
+            (await deliver(wrap("demo"))) === JSON.stringify(wrap("demo")),
+          ).toBeTrue();
+        }
+      }
+      // Only the decoded key establishes why the otherwise ordinary value
+      // and its copy outside the embedded document must both be redacted.
+      for (const key of ["token", "\\u0074oken"]) {
+        const document = (value: string) => ({
+          ...scalar(`{"${key}":"${value}"}`),
+          metadata: { copy: value },
+        });
+        expect(
+          (await deliver(document(token))) ===
+            JSON.stringify(document("[REDACTED]")),
+        ).toBeTrue();
+        const control = document("demo");
+        expect((await deliver(control)) === JSON.stringify(control)).toBeTrue();
+      }
       // Tool output can contain ordinary source code or several log records.
       // Preserve its syntax while screening actual secrets in the same text.
       const rows = JSON.stringify([{ text: "hello" }, { text: "world" }]);

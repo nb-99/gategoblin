@@ -441,10 +441,14 @@ client stream and history after restart. The provider gets the redacted text
 on replay. If the helper fails twice, the affected payload never arrives.
 A fresh request in the same session can succeed after recovery.
 
-Use UTF-8 JSON as serialized by `JSON.stringify`. The scanner checks the exact
-serialization and the structured context. It decodes embedded JSON objects,
-arrays and string literals in both keys and values. GateGoblin screens logs,
-source code and embedded documents as data. It does not reassemble secrets
+Use UTF-8 JSON as serialized by `JSON.stringify`. The exact wire and embedded
+JSON strings supply [structured context](docs/adr/0019-request-context.md).
+The scanner also checks decoded keys and values, including nested objects,
+arrays and string literals. If only indentation or surrounding whitespace
+differs, the embedded text already supplies the formatted view. An extra
+view exposes escaped keys and values that start with a line break.
+GateGoblin screens logs, source code and embedded documents as data.
+It does not reassemble secrets
 split across records inside those documents.
 
 Only the provider's `messages` or `input` list defines a conversation.
@@ -471,9 +475,13 @@ views. The 512-field limit for a single tool blocked the follow-up after
 scanner can still find repeated values across the entire history. A history
 over budget can block every later turn. Start a new session in that case.
 
-Before scanner submission, each plugin instance allows up to 32 concurrent
-HTTP readers sharing 32 MiB of input. The scanner's separate 8 MiB limit
-counts the serialized request once alongside all decoded views. The plugin
+Each plugin instance [holds up to 32 requests](docs/adr/0020-request-preparation.md)
+sharing 32 MiB of raw HTTP and WebSocket input, including incomplete reads.
+It screens one complete model request at a time, in order of readiness,
+through any redaction and verification. A small model request can wait
+behind a large one. Other scans can enter the scanner
+between requests. The scanner's separate 8 MiB limit counts the serialized
+request once alongside all decoded views. The plugin
 sends the joined text and field lengths in one frame. Install the plugin and
 helper together. A helper with the old protocol fails readiness.
 
@@ -507,8 +515,8 @@ a fresh Bun client and production helper. Readiness and three warmups precede
 large result or history intact. Each delivery must match the expected bytes.
 Compare `full` with `marked` to isolate reuse. Both redact the same input,
 but `full` repeats every standalone check during verification.
-The workflow also runs the harness against the merged #18 source and helper
-on the same runner. Both marked modes repeat every check on that baseline.
+The workflow also runs the harness against the batched source and helper
+at `2cb8a95` on the same runner.
 
 Latency covers the whole trial, including reading the replacement HTTP body.
 The burst starts five requests together. Wire bytes describe one request.
@@ -516,16 +524,20 @@ The last warmup counts reserved UTF-8 bytes (fields and separators) and
 standalone bytes saved for one trial, including verification. Timed trials
 must admit the same number of requests. Helper exchanges and input bytes are
 averages per trial. Byte counts exclude frame headers and field lengths.
-Peak RSS covers the Bun client only.
+`Bun_peak_MiB` covers the client. On Linux, `helper_peak_MiB` reports the
+live helper's peak RSS from `/proc` after the last trial. A dash means the
+measurement was unavailable.
 Retries, refusals and short scans delayed at least 25 ms behind one request
-are totals. A 1 ms timer submits the short scan. Queue time excludes any
-delay before the timer fires.
+are totals. A 1 ms timer submits the short scan. `timer_lag_p95_ms` measures
+how late the timer ran. `short_wall_p95_ms` measures the entire wait from
+trial start to the short scan's result, including that first millisecond.
+Scanner queue time excludes preparation and timer delay.
 
 The limit probe varies ASCII bytes, complete JSON rows or complete reads.
 It reports the largest clean request delivered in that series. For a burst,
-all five must arrive. Batching reduces local transfers but keeps the same
-limits. For example, five concurrent 3,072-row results still exceed the
-32 MiB queue. See [#52](https://github.com/nb-99/gategoblin/issues/52).
+all five must arrive. Compare refusal counts alongside burst latency.
+The [#52](https://github.com/nb-99/gategoblin/issues/52) reference at
+`2cb8a95` delivered four of five 3,072-row results per trial.
 
 ### Auxiliary model calls
 
