@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin";
 import { MAX_REQUEST_FIELDS } from "../../protection/screen.ts";
 import { type createScanner, DEFAULT_TIMEOUT_MS } from "../scanner/service.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
-import { jsonSnapshot, MAX_JSON_VALUES } from "./tool-json.ts";
+import { MAX_JSON_VALUES } from "./tool-json.ts";
 
 type Scanner = Pick<
   ReturnType<typeof createScanner>,
@@ -10,37 +10,6 @@ type Scanner = Pick<
 >;
 const refusal =
   "GateGoblin could not verify the model request. Check the scanner and reduce the request.";
-
-// Keywords of the pinned rules whose filters inspect the surrounding line.
-// These select extra layout only. Betterleaks still scans every field.
-export const lineKeywords = [
-  "box_",
-  "box-",
-  "boxt",
-  "boxk",
-  "boxa",
-  "access",
-  "api",
-  "auth",
-  "key",
-  "credential",
-  "creds",
-  "secret",
-  "token",
-  "passw",
-  "psw",
-  "_pw",
-  "-pw",
-  ".pw",
-  "login(",
-  "login (",
-  "log_in(",
-  "log_in (",
-  "authenticate(",
-  "authenticate (",
-] as const;
-const lineKeyword = new RegExp(lineKeywords.map(RegExp.escape).join("|"), "iu");
-const labelWindow = 20 + Math.max(...lineKeywords.map((key) => key.length));
 
 // Read the actual body, not a declared Content-Length. A preceding plugin can
 // supply a stream. Reject malformed UTF-8 rather than scanning replacement text.
@@ -237,31 +206,6 @@ function memberCount(json: string) {
   return count;
 }
 
-// JSON.stringify preserves spaces inside strings. Reuse indentation, but
-// require compact or standard pretty-printed colons: even rules without
-// line filters can limit the spacing between a key and its value.
-function canReuseLayout(source: string, canonical: string) {
-  if (source.trim() === canonical) return true;
-  let next = 0;
-  for (let i = 0; i < source.length; i++) {
-    if (source[i] === canonical[next]) next++;
-    else if (source.charCodeAt(i) > 32 || canonical[next] === ":") return false;
-    else if (
-      canonical[next - 1] === ":" &&
-      (source[i - 1] !== ":" || source[i] !== " ")
-    )
-      return false;
-  }
-  return next === canonical.length;
-}
-
-function decodeEscapes(text: string) {
-  return text.replace(
-    /\\(?:["\\/bfnrt]|u[\da-fA-F]{4})/g,
-    (escape) => JSON.parse(`"${escape}"`) as string,
-  );
-}
-
 // Tool-call history can contain a JSON string inside another JSON string.
 // Keep the wire representation and its decoded views in the same scan so
 // contextual hits also cover copies elsewhere in the request.
@@ -271,141 +215,61 @@ function prepare(scanner: Scanner, wire: string) {
   if (budget < 0) throw new Error(refusal);
   const strings = new Set<string>();
   const encoded = new Map<string, { doc: unknown; canonical: boolean }>();
-  const formatted: unknown[] = [];
-  const fragments = new Map<string, string>();
   const numbers = new Set<number>();
-  let values = MAX_JSON_VALUES - 1; // Reserve the container of all views.
-
-  // A label can end with a name suffix (up to 20 characters in the pinned
-  // rules). Look only at the hint near the separator, never clip scan input.
-  function label(value: unknown) {
-    return (
-      typeof value === "string" &&
-      !encoded.has(value) &&
-      lineKeyword.test(value.trimEnd().slice(-labelWindow))
-    );
-  }
-
-  // Only the first record is adjacent to the label of an array. Walk the
-  // array separately so later records get their own assignment contexts.
-  function adjacent(value: unknown) {
-    if (Array.isArray(value)) {
-      inspect(value, "first");
-      return (value as unknown[]).slice(0, 1);
-    }
-    inspect(value, true);
-    return value;
-  }
+  let values = MAX_JSON_VALUES;
 
   // Only JSON.parse results enter this walk. Unlike tool inputs they cannot
   // supply getters, custom iterators or proxies, and need no defensive copy.
-  function inspect(item: unknown, inContext: boolean | "first" = false) {
+  function inspect(item: unknown) {
     if (--values < 0) throw new Error(refusal);
     if (typeof item === "number") {
       if (!Number.isFinite(item)) throw new Error(refusal);
       numbers.add(item);
     } else if (typeof item === "string") decode(item);
     else if (Array.isArray(item)) {
-      let run: unknown[] | undefined;
-      let end = -1;
-      for (let i = 0; i < item.length; i++) {
-        const child: unknown = item[i];
-        const covered =
-          inContext === true || (inContext === "first" && i === 0);
-        const previous: unknown = i ? item[i - 1] : undefined;
-        // Merge contiguous pairs without introducing new neighbours.
-        if (!covered && label(previous)) {
-          if (!run || end < i - 2) {
-            run = [];
-            formatted.push(run);
-          }
-          if (end !== i - 1) run.push(previous);
-          run.push(adjacent(child));
-          end = i;
-        } else inspect(child, covered);
-      }
+      for (const child of item as unknown[]) inspect(child);
     } else if (isRecord(item)) {
-      let previous: string | undefined;
-      let members: [string, unknown][] | undefined;
       for (const key of Object.keys(item)) {
         decode(key);
-        const child = item[key];
-        // Only a value member takes its label from the preceding string.
-        // Prose mentioning an API must not pull in a whole message history.
-        if (
-          !inContext &&
-          /^value$/i.test(key) &&
-          previous !== undefined &&
-          label(item[previous])
-        ) {
-          members ??= [[previous, item[previous]]];
-          members.push([key, adjacent(child)]);
-        } else if (
-          !inContext &&
-          (lineKeyword.test(key) ||
-            (typeof child === "string" && /^[ \t]*[\r\n]/.test(child)))
-        ) {
-          members ??= [];
-          members.push([key, adjacent(child)]);
-        } else {
-          if (members) formatted.push(Object.fromEntries(members));
-          members = undefined;
-          inspect(child, inContext);
-        }
-        previous = key;
+        inspect(item[key]);
       }
-      if (members) formatted.push(Object.fromEntries(members));
     }
   }
 
-  function reserve(text: string) {
+  function decode(item: string) {
+    if (!item || strings.has(item)) return;
     // The wire occupies the last slot. Each earlier field needs one LF.
     if (strings.size >= MAX_REQUEST_FIELDS - 1) {
       scanner.recordFieldLimit();
       throw new Error(refusal);
     }
-    budget -= Buffer.byteLength(text) + 1;
+    budget -= Buffer.byteLength(item) + 1;
     if (budget < 0) throw new Error(refusal);
-  }
-
-  function decode(item: string) {
-    if (!item || strings.has(item)) return;
-    reserve(item);
     strings.add(item);
-    if (!/^\s*[\[{"]/.test(item)) {
-      inspectFragment(item);
-      return;
-    }
+    if (!/^\s*[\[{"]/.test(item)) return;
     let inner: unknown;
     try {
       inner = JSON.parse(item);
     } catch {
-      inspectFragment(item);
+      // The supplied text is already included. Only complete JSON gives
+      // backslashes a meaning beyond their literal spelling.
       return;
     }
-    // Traverse parsed JSON only. A parse failure in an outer text fragment
-    // must not swallow a budget failure from an inner document.
-    const canonical = JSON.stringify(inner);
-    const format = canonical !== item && !canReuseLayout(item, canonical);
-    if (format) {
-      if (memberCount(item) !== memberCount(canonical))
-        throw new Error(refusal);
-      formatted.push(inner);
-    }
-    inspect(inner, format);
-    encoded.set(item, { doc: inner, canonical: canonical === item });
+    // Ignore outer whitespace only for the duplicate-key check. Rewriting
+    // still requires an exact round trip, including any trailing newline.
+    const serialized = JSON.stringify(inner);
+    const canonical = serialized === item;
+    if (
+      !canonical &&
+      typeof inner !== "string" &&
+      item.trim() !== serialized &&
+      memberCount(item) !== memberCount(serialized)
+    )
+      throw new Error(refusal);
+    inspect(inner);
+    encoded.set(item, { doc: inner, canonical });
   }
-  // Logs and parser excerpts can contain escaped text without being JSON
-  // documents. Decode complete escapes for detection only.
-  function inspectFragment(text: string) {
-    if (text.includes("\\")) {
-      if (--values < 0) throw new Error(refusal);
-      const decoded = decodeEscapes(text);
-      if (decoded === text) return;
-      fragments.set(text, decoded);
-      decode(decoded);
-    }
-  }
+
   const value: unknown = JSON.parse(wire);
   // Both native drivers serialize with JSON.stringify. Reject lossy parses
   // (such as duplicate keys) before relying on the decoded representation.
@@ -418,23 +282,10 @@ function prepare(scanner: Scanner, wire: string) {
   // assignment is removed. Never replace a JSON number with a string.
   const numeric = [...numbers].join("\n");
   if (numeric) inspect(numeric);
-  // The wire and embedded JSON strings already provide structured context.
-  // Noncanonical sources may hide a decoded assignment behind escaped keys.
   const originalFields = [...strings];
   // A literal surrogate escape in sample code need not represent a Unicode
   // scalar. Normalize only scanner fields, never the original wire text.
   const fields = originalFields.map((field) => field.toWellFormed());
-  if (formatted.length) {
-    const context = jsonSnapshot(
-      formatted,
-      MAX_INPUT_BYTES,
-      MAX_REQUEST_FIELDS,
-      scanner.recordFieldLimit,
-    )?.fields[0];
-    if (!context) throw new Error(refusal);
-    reserve(context);
-    fields.push(context);
-  }
   fields.push(wire);
   return {
     value,
@@ -442,7 +293,6 @@ function prepare(scanner: Scanner, wire: string) {
     groups,
     runs,
     numeric,
-    fragments,
     fields,
     originalFields,
   };
@@ -516,14 +366,6 @@ async function rewrite(
           source.slice(source.lastIndexOf('"') + 1),
       );
     } else throw new Error(refusal);
-  }
-  for (const [source, decoded] of request.fragments) {
-    const expected = edits.get(decoded);
-    if (
-      expected !== undefined &&
-      decodeEscapes(edits.get(source) ?? source) !== expected
-    )
-      throw new Error(refusal);
   }
   // Redacting an assignment can remove the only evidence that a split copy
   // is sensitive. Require the original joined finding to survive reconstruction.
