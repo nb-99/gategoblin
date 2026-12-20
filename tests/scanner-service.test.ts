@@ -16,7 +16,7 @@ function findings(input: string, spans: Findings["spans"] = []): Findings {
 }
 
 function rig(
-  starts: ("missing" | "miss" | "false-positive" | "ok")[] = [],
+  starts: ("missing" | "miss" | "false-positive" | "throw" | "ok")[] = [],
   notify: (message: string) => void = () => {},
 ) {
   let ms = 0;
@@ -57,6 +57,7 @@ function rig(
             return Promise.resolve(
               findings(input, mode === "false-positive" ? [[0, 4]] : []),
             );
+          if (mode === "throw") throw new Error(input);
           const reply = Promise.withResolvers<Findings>();
           calls.push({ input, reply });
           return reply.promise;
@@ -100,6 +101,18 @@ function rig(
     [Symbol.asyncDispose]: () => scanner.close(),
   };
 }
+
+test("a thrown scan and rejected retry return no input or error details", async () => {
+  for (const use of ["content", "action"] as const) {
+    await using r = rig(["throw", "ok"]);
+    await r.advance(0);
+    const pending = r.scanner.screen(use, ["prefix", syntheticMarkers[0]]);
+    await r.advance(100);
+    const retry = r.calls.at(-1)!;
+    retry.reply.reject(new Error(retry.input));
+    expect(await pending).toEqual({ kind: "failed" });
+  }
+});
 
 test("the joined scan must retain every standalone finding before releasing repeats", async () => {
   await using r = rig();
