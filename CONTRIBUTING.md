@@ -200,15 +200,16 @@ Pass `createDiagnostics()` as the scanner's `diagnostics` sink. Its `summary()`
 counts completed scans taking at most 5 ms and the subset delayed at least
 25 ms by one earlier request. The default keeps 1,024 records in memory.
 
-Read `fieldsScanned` in the sink's `snapshot()` for the number of nonempty
-fields the helper finished checking per request. A single nonempty delivery
+In the sink's `snapshot()`, `fieldsScanned` counts nonempty fields whose
+checks the helper confirmed for that request. A single nonempty delivery
 counts as one regardless of its chunk count. The JSON serialization and the
 direct concatenation of multiple blocks each count as a field. Retrying a
-field or rechecking fields together adds nothing. Model batches count only
-standalone checks confirmed in a complete reply. Reused checks add nothing.
-A request that never ran reports zero. A `field-limit` rejection records zero
-attempts and zero fields, even when the hook stops building the snapshot
-before scanner submission.
+field or rechecking fields together adds nothing. [Model batches](docs/adr/0018-model-batches.md)
+count only standalone checks confirmed in a complete reply. Reused checks
+add nothing. If `fieldsScanned` is zero, check `attempts` and `scanMs`:
+an interrupted batch can consume scan time without confirming any fields.
+A `field-limit` rejection records zero attempts and zero fields, even when
+the hook stops building the snapshot before scanner submission.
 
 Both memory and SQLite summaries report `totalFieldsScanned`, `maxFieldsScanned`,
 `fieldCountSamples` and `fieldLimitRejections`. The sample count includes

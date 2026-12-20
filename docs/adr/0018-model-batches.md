@@ -1,6 +1,6 @@
 ---
-status: proposed
-date: 2026-12-19
+status: accepted
+date: 2026-12-20
 ---
 
 # Confirm model request fields as one batch
@@ -28,7 +28,7 @@ only work the plugin can confirm.
 
 ## Decision outcome
 
-Propose one `gategoblin/2` frame per pass. Send field lengths and the text
+Send one `gategoblin/2` frame per pass with field lengths and the text
 joined with line feeds. The helper must find every standalone range at the
 same offset in the joined scan. Otherwise it rejects the batch. The plugin
 checks field boundaries and applies fixture trust to the complete reply.
@@ -38,14 +38,18 @@ once for identical text that had no findings before trust. Rebuild every
 view and repeat the joined scan. A replacement helper or another provider
 attempt starts from scratch.
 
+For [scan timing](0015-scan-timing.md), count only nonempty standalone
+checks confirmed by a complete, validated reply. A rejection confirms only
+the fields up to the position the helper reports. Reused checks and
+interrupted attempts add nothing. Keep one reply per batch so cancellation
+and helper replacement do not need to handle progress messages.
+
 ## Consequences
 
-Ship the helper and plugin together. Keep the existing byte limits. For
-model batches, refine [partial accounting](0015-scan-timing.md): count
-nonempty standalone checks only after a complete reply. On overflow, stop
-and report how far the helper got. Reused checks and interrupted batches
-add zero. A zero count can accompany substantial scan time. Keep per-field
-accounting for separate exchanges.
+Ship the helper and plugin together. Keep the existing byte limits. If both
+attempts end without a valid reply, `fieldsScanned` is zero even when the
+helper finished some checks. The attempt count and timings still show the
+work spent on the request.
 
 ## Confirmation
 
@@ -54,7 +58,12 @@ Require identical decisions and fields. Verify retries and replay at the
 [provider](../../tests/host/requests.test.ts). Reject a lost standalone
 range without stopping the [helper](../../helper/main_test.go).
 
+In the [service tests](../../tests/scanner-service.test.ts), interrupt both
+attempts. Expect two attempts, zero confirmed fields and delivery of the
+next clean request. In the runtime tests, check that a cumulative limit
+rejection counts the two completed nonempty fields in one attempt.
+
 Run the [benchmark](../../CONTRIBUTING.md#measure-outgoing-screening) on
 both platforms. Expect one exchange for a clean request and two for an
-edited request without retries. Compare `full` and `marked` before deciding
-whether the smaller verification saving justifies the reuse rule.
+edited request without retries. Compare `full` and `marked` to isolate the
+effect of reusing clean standalone checks.
