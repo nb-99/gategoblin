@@ -9,10 +9,9 @@ description: >-
 
 ## Start with a behavior
 
-1. State the behavior, the boundary that owns it and an observable failure.
-   Read the relevant code, tests and records in the repository's `docs/adr/`.
-   Treat proposals as questions. For a consequential trade-off, use
-   `gategoblin-madr` before building on the outcome.
+1. Run `gategoblin-adr-check` before choosing an implementation. Read the
+   relevant code and tests. State the behavior, the boundary that owns it
+   and an observable failure.
 2. For tracked work, follow `CONTRIBUTING.md` at the repository root. Link
    one verifiable issue to the milestone it advances. Put the rationale for
    a lasting decision in the record, and the work to deliver it in the issue.

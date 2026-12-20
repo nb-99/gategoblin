@@ -79,9 +79,9 @@ bench-runtime:
 bench-requests:
     bun --no-install tests/scanners/requests.ts
 
-# Check the shipped documentation, including both project skills.
+# Check the shipped documentation and project skills.
 docs:
-    rumdl check README.md CONTRIBUTING.md docs/adr .agents/skills
+    rumdl check README.md AGENTS.md CONTRIBUTING.md docs/adr .agents/skills .github/copilot-instructions.md
 
 # Check event filters, action inputs and workflow expressions.
 workflows:

@@ -31,6 +31,10 @@ whenever GateGoblin is loaded. Permission review is off by default.
 - **Review permissions.** Optionally compare a pending action with what the
   user asked for. If the evidence is unclear, leave the decision to the user.
 
+[Betterleaks decides what counts as a secret](docs/adr/0021-detection.md).
+GateGoblin screens the supplied content and supported decoded forms. A
+credential that Betterleaks misses can pass through.
+
 The design lets ordinary assistant replies stream to the user and enter local
 history unchanged. GateGoblin screens that text when a supported tool or model
 request reuses it.
