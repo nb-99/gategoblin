@@ -1305,8 +1305,10 @@ test("the production helper preserves the delivery corpus and additional pattern
           : sample.surface === "tool-result" || sample.surface === "tool-error"
             ? await screenBlocks(scanner, sample.chunks)
             : await scanner.screen("content", sample.chunks);
-      if (sample.expected === "withhold")
+      if (sample.expected === "withhold") {
         expect(events.at(-1)?.outcome).toBe("withheld");
+        expect(Object.keys(result)).toEqual(["kind"]);
+      }
       expect(
         matchesExpected(
           sample,
@@ -1830,15 +1832,24 @@ test("only exact verified findings survive, including beside adjacent and repeat
             .slice(1)
             .map((end, i) => content.slice(boundaries[i], end));
           const result = await scanner.screen("content", chunks);
-          return result.kind === "redacted" && result.text === expected;
+          const action = await scanner.screen("action", chunks);
+          return (
+            result.kind === "redacted" &&
+            result.text === expected &&
+            action.kind === "withheld" &&
+            !("text" in action)
+          );
         },
       ),
       { numRuns: 100 },
     );
-    expect((await scanner.screen("action", [fixture])).kind).toBe("clean");
-    expect((await scanner.screen("action", [fixture, " ", other])).kind).toBe(
-      "withheld",
-    );
+    for (const use of ["content", "action"] as const) {
+      const clean = await scanner.screen(use, [
+        fixture.slice(0, 8),
+        fixture.slice(8),
+      ]);
+      expect(clean.kind === "clean" && clean.text === fixture).toBeTrue();
+    }
     const request = await scanner.screenRequestFields([
       fixture,
       other,

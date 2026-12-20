@@ -7,7 +7,7 @@ import {
   validateScanTiming,
   type ScanTiming,
 } from "../src/diagnostics.ts";
-import { screen, type ScreeningDecision } from "../src/protection/screen.ts";
+import type { ScreeningDecision } from "../src/protection/screen.ts";
 import { syntheticMarkers } from "./screening-corpus.ts";
 
 const makeTiming = (overrides?: Partial<ScanTiming>): ScanTiming => ({
@@ -200,16 +200,15 @@ test("temporary debugging requires explicit opt-in and expiry, screens content, 
   expect(calls).toBe(0);
 
   let clock = 5_000;
-  const redactScan = (input: string) => {
-    let text = input;
-    for (const m of syntheticMarkers) text = text.replaceAll(m, "[REDACTED]");
-    return Promise.resolve(text);
-  };
   const active = createDebugSession({
     enabled: true,
     expiresAtMs: 6_000,
     now: () => clock,
-    screen: (chunks) => screen("content", chunks, redactScan),
+    screen: (chunks) =>
+      Promise.resolve({
+        kind: "redacted",
+        text: chunks.join("").replace(syntheticMarkers[0], "[REDACTED]"),
+      }),
   });
 
   const redacted = await active.screen([
