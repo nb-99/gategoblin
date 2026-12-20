@@ -24,7 +24,7 @@ and [template](../../.agents/skills/gategoblin-madr/template.md).
 | [0015](0015-scan-timing.md)         | accepted   | How do we measure delays behind other scans?   |
 | [0016](0016-finding-ranges.md)      | accepted   | How do we preserve exact finding boundaries?   |
 | [0017](0017-tool-input.md)          | accepted   | Which tool arguments does GateGoblin screen?   |
-| [0018](0018-model-batches.md)       | proposed   | When does a model batch confirm field checks?  |
+| [0018](0018-model-batches.md)       | accepted   | When does a model batch confirm field checks?  |
 | [0019](0019-request-context.md)     | proposed   | Which JSON views supply request context?       |
 | [0020](0020-request-preparation.md) | proposed   | When can a model request expand into views?    |
 | [0021](0021-detection.md)           | accepted   | Who decides what counts as a secret?           |
