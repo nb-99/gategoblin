@@ -27,3 +27,4 @@ and [template](../../.agents/skills/gategoblin-madr/template.md).
 | [0018](0018-model-batches.md)       | proposed   | When does a model batch confirm field checks?  |
 | [0019](0019-request-context.md)     | proposed   | Which JSON views supply request context?       |
 | [0020](0020-request-preparation.md) | proposed   | When can a model request expand into views?    |
+| [0021](0021-detection.md)           | accepted   | Who decides what counts as a secret?           |
