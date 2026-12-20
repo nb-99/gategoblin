@@ -266,6 +266,68 @@ test("a fixture revoked during verification cannot reach the provider", async ()
   }
 });
 
+test("request hooks submit supplied and decoded content without alternate layouts", async () => {
+  const { session, scanner, hooks } = requestHooks();
+  const batches: string[][] = [];
+  try {
+    await registerRequestScreening(session, {
+      ...scanner,
+      screenRequestFields(fields, options) {
+        batches.push([...fields].sort());
+        return scanner.screenRequestFields(fields, options);
+      },
+    });
+    const document = String.raw`{"\u0074oken"   : ["\ndemo",42]}`;
+    const path = String.raw`C:\test\new\report.txt`;
+    const partial = String.raw`{"note":"\u0061`;
+    const output = JSON.stringify({ nested: document, path, partial });
+    const wire = JSON.stringify({
+      messages: [
+        { role: "tool", content: output },
+        { role: "assistant", content: [{ text: "a" }, { text: "b" }] },
+      ],
+    });
+    const expected = [
+      wire,
+      "messages",
+      "role",
+      "tool",
+      "content",
+      output,
+      "nested",
+      document,
+      "path",
+      path,
+      "partial",
+      partial,
+      "token",
+      "\ndemo",
+      "42",
+      "assistant",
+      "text",
+      "a",
+      "b",
+      "ab",
+    ].sort();
+    const http: { request: Request; response?: Response } = {
+      request: new Request("http://127.0.0.1/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: wire,
+      }),
+    };
+    await hooks.get("http.request")!(http);
+    expect(http.response).toBeUndefined();
+    expect(await http.request.text()).toBe(wire);
+    const ws = { frame: wire };
+    await hooks.get("experimental.ws.send")!(ws);
+    expect(ws.frame).toBe(wire);
+    expect(batches).toEqual([expected, expected]);
+  } finally {
+    await scanner.close();
+  }
+});
+
 test("request hooks reject unsupported HTTP bodies and enforce byte and value budgets before scanning", async () => {
   const { session, scanner, hooks } = requestHooks();
   try {
@@ -318,8 +380,21 @@ test("request hooks reject unsupported HTTP bodies and enforce byte and value bu
       input: JSON.stringify({ arguments: inner }),
     });
     expect(Buffer.byteLength(nested)).toBeLessThan(limit);
+    // Count the request, message list, tool message, its three strings and
+    // the decoded result array before counting its entries.
+    const result = (entries: number) =>
+      JSON.stringify({
+        messages: [
+          {
+            role: "tool",
+            tool_call_id: "read",
+            content: JSON.stringify(Array<string>(entries).fill("ok")),
+          },
+        ],
+      });
     for (const frame of [
       nested,
+      result(65_537 - 7),
       JSON.stringify({ input: Array<number>(65_535).fill(0) }),
       JSON.stringify({ input: "é".repeat(limit / 2) }),
     ]) {
@@ -335,7 +410,7 @@ test("request hooks reject unsupported HTTP bodies and enforce byte and value bu
       expect(event.frame === frame).toBeTrue();
     }
     expect(scans).toBe(0);
-    const body = JSON.stringify({ input: JSON.stringify({ arguments: "{}" }) });
+    const body = result(65_536 - 7);
     const control = {
       request: new Request(url, { method: "POST", headers, body }),
     };
@@ -566,10 +641,7 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
                         status: "ok",
                       },
               ),
-              ...(marked && {
-                note: "--mount=type=secret,",
-                token: contextual,
-              }),
+              ...(marked && { token: contextual }),
             },
             null,
             format === "pretty" ? 2 : 0,
@@ -644,8 +716,18 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
           (format, i) => deliver(2900, i, i === 0, format),
         ),
       );
-      // A selected label is also a value. Repeating it in every adjacent
-      // pair can exceed the value limit well before the byte limit.
+      // Neither a leading line break nor a Windows path needs another copy.
+      passes.length = 0;
+      const lineWithPath =
+        "\n" +
+        String.raw`C:\test\project\dist\index.js: Build completed successfully.`;
+      const large = await send(
+        lineWithPath.repeat(Math.ceil((3 * 1024 ** 2) / lineWithPath.length)),
+        false,
+      );
+      expect(passes).toHaveLength(1);
+      expect(passes[0]).toBeLessThanOrEqual(2 * large);
+      // Repeated keys and values should fit within the same input limits.
       for (const data of [
         Array.from({ length: 15_000 }, (_, value) => ({ key: "api", value })),
         Array.from({ length: 44_000 }, (_, i) => (i % 3 ? "api" : "val")),
@@ -658,14 +740,13 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
         }),
       ])
         await send(JSON.stringify(data), false);
-      // A parent label already covers the first array element, even if it
-      // contains another label. Do not copy the payload once per level.
+      // Nesting must not copy the payload once per level.
       let nested: unknown = "x".repeat(64 * 1024);
       for (let i = 0; i < 5; i++) nested = { api: [nested] };
       passes.length = 0;
       const bytes = await send(JSON.stringify(nested), false);
       expect(passes).toHaveLength(1);
-      expect(passes[0]).toBeLessThan(5 * bytes);
+      expect(passes[0]).toBeLessThanOrEqual(3 * bytes);
     } finally {
       await scanner.close();
     }
@@ -794,92 +875,24 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
       const scalar = (value: string) => ({
         messages: [{ role: "tool", tool_call_id: "call_1", content: value }],
       });
-      // Equal JSON values can produce different findings when an assignment
-      // spans lines or shares a line with an unrelated member.
-      const assignments = {
-        whitespace: (value: string) => `{"token"\n\n:"${value}"}`,
-        ancestor: (value: string) => ({ token: { value: `\n${value}` } }),
-        sibling: (value: string) => ({ name: "token", value: `\n${value}` }),
-        array: (value: string) => [{ name: "token", value: `\n${value}` }],
-        pair: (value: string) => ["token", `\n${value}`],
-        first: (value: string) => ({
-          token: [{ value: `\n${value}` }, { value: "demo" }],
-        }),
-        later: (value: string) => ({
-          authors: [{ name: "demo" }, { name: "token", value: `\n${value}` }],
-        }),
-        unrelated: (value: string) => ({
-          note: "--mount=type=secret,",
-          token: value,
-        }),
-      };
-      for (const [label, build] of Object.entries(assignments)) {
-        for (const [placement, wrap] of Object.entries({
-          tool: (value: string) => {
-            const data = build(value);
-            return scalar(
-              typeof data === "string" ? data : JSON.stringify(data),
-            );
-          },
-          metadata: (value: string) => ({ metadata: build(value) }),
-        })) {
-          for (const [input, expected] of [
-            [token, "[REDACTED]"],
-            ["demo", "demo"],
-          ] as const) {
-            if (
-              (await deliver({ ...wrap(input), copy: input })) !==
-              JSON.stringify({ ...wrap(expected), copy: expected })
-            )
-              wrong.push(
-                `${placement} ${label} ${input === token ? "marked" : "control"}`,
-              );
-          }
-        }
-      }
-      // This provider rule limits spacing but has no line filter.
-      const uuid = createHash("sha256")
-        .update("GateGoblin fixture")
-        .digest("hex")
-        .replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/, "$1-$2-4$3-8$4-$5");
-      for (const separator of ["      : ", ":        "]) {
-        const aligned = (value: string) =>
-          scalar(`{\n  "heroku"${separator}"${value}"\n}\n`);
-        expect(
-          (await deliver(aligned(uuid))) ===
-            JSON.stringify(aligned("[REDACTED]")),
-        ).toBeTrue();
-        expect(
-          (await deliver(aligned("demo"))) === JSON.stringify(aligned("demo")),
-        ).toBeTrue();
-      }
-      for (const prefix of ["\n", "\r\n", " \n  "]) {
-        const metadata = (value: string) => ({
-          token: prefix + value,
-          copy: value,
-        });
-        for (const wrap of [
-          (value: string) => ({ metadata: metadata(value) }),
-          (value: string) => scalar(JSON.stringify(metadata(value))),
-          (value: string) => call(JSON.stringify(metadata(value))),
-        ]) {
-          expect(
-            (await deliver(wrap(token))) === JSON.stringify(wrap("[REDACTED]")),
-          ).toBeTrue();
-          expect(
-            (await deliver(wrap("demo"))) === JSON.stringify(wrap("demo")),
-          ).toBeTrue();
-        }
-      }
-      // Only the decoded key establishes why the otherwise ordinary value
-      // and its copy outside the embedded document must both be redacted.
-      for (const key of ["token", "\\u0074oken"]) {
+      // Preserve the supplied layout when editing a finding. A contextual
+      // match in a document also covers copies outside that document.
+      for (const [marker, build] of [
+        [token, (value: string) => JSON.stringify({ token: value })],
+        [token, (value: string) => `{"\\u0074oken":"${value}"}`],
+        [fixture, (value: string) => `{"\\u0074oken"\n\n: "${value}"}`],
+        [
+          fixture,
+          (value: string) =>
+            JSON.stringify([{ name: "token", value: `\n${value}` }]),
+        ],
+      ] as const) {
         const document = (value: string) => ({
-          ...scalar(`{"${key}":"${value}"}`),
+          ...scalar(build(value)),
           metadata: { copy: value },
         });
         expect(
-          (await deliver(document(token))) ===
+          (await deliver(document(marker))) ===
             JSON.stringify(document("[REDACTED]")),
         ).toBeTrue();
         const control = document("demo");
@@ -976,10 +989,8 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
       };
       expect((await deliver(tools)) === JSON.stringify(tools)).toBeTrue();
       const duplicate = `{"note":"${escaped}","n\\u006fte":"control"}`;
-      const incomplete = JSON.stringify({ note: `token = "${token}"` }).slice(
-        0,
-        -2,
-      );
+      const complete = JSON.stringify({ note: `token = "${token}"` });
+      const incomplete = complete.slice(0, -2);
       const excerpt = `Input excerpt (first ${incomplete.length} of 2500 characters):\n${incomplete}\n[truncated]`;
       const benign = call(
         JSON.stringify({ [JSON.stringify("field")]: 'quoted "text"' }).slice(
@@ -1074,7 +1085,7 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
           note: `{"n":${83492576123049}e30}`,
         },
         decodedOnly: call(
-          incomplete.replace(
+          complete.replace(
             token,
             Array.from(
               token,
@@ -1157,9 +1168,6 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
       for (const [label, body] of Object.entries(blocked))
         if ((await deliver(body)) !== undefined) wrong.push(label);
       const consistent = {
-        escapedLog: scalar(
-          `log: ${JSON.stringify({ note: `token = "${token}"` })}`,
-        ),
         quotedRun: {
           input: [
             message(assignment.slice(0, 5), true),
@@ -1176,9 +1184,20 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
             },
           ],
         },
-        incomplete: call(incomplete),
-        excerpt: scalar(excerpt),
-        outputExcerpt: {
+      };
+      for (const [label, body] of Object.entries(consistent))
+        if (
+          (await deliver(body)) !==
+          JSON.stringify(body).replace(token, "[REDACTED]")
+        )
+          wrong.push(label);
+      // Backslashes in a log or incomplete document are literal. A finding
+      // in the supplied text still requires redaction.
+      for (const body of [
+        scalar(`log: ${complete}`),
+        call(incomplete),
+        scalar(excerpt),
+        {
           input: [
             {
               type: "function_call_output",
@@ -1187,13 +1206,14 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
             },
           ],
         },
-      };
-      for (const [label, body] of Object.entries(consistent))
-        if (
-          (await deliver(body)) !==
-          JSON.stringify(body).replace(token, "[REDACTED]")
-        )
-          wrong.push(label);
+      ]) {
+        const original = JSON.stringify(body);
+        expect((await deliver(body)) === original).toBeTrue();
+        const marked = JSON.parse(original.replace(token, fixture)) as object;
+        expect(
+          (await deliver(marked)) === original.replace(token, "[REDACTED]"),
+        ).toBeTrue();
+      }
       const formatted = call(
         JSON.stringify([{ name: 'a:b "quoted"' }, { name: "c:d" }], null, 2),
       );

@@ -261,8 +261,8 @@ async function verifyTools(
           expect(terminalText(event, sample) === expected).toBeTrue();
           checkDelivery(requests, sample);
           expect(JSON.stringify(requests).includes(unsafe)).toBeFalse();
-          if (sample.call?.name === unsafe || sample.recordId === "truncated") {
-            // A protocol name or a partial JSON fragment cannot be safely rewritten.
+          if (sample.call?.name === unsafe) {
+            // A protocol name cannot be safely rewritten.
             expect(requests.length).toBe(1);
             const history = JSON.stringify(await api(`${session}/message`));
             expect(history.includes('"outcome":"failed"')).toBeTrue();
@@ -592,8 +592,11 @@ test("parser and earlier hook errors bypass screening, but an earlier accessor i
         text: `The tool input could not be parsed as JSON, so the call was not executed. Reissue the call with valid JSON arguments.\n\nInput excerpt (first ${malformed.length} of ${malformed.length} characters):\n${malformed}`,
       },
       {
+        // The escaped excerpt is text. The pinned scanner reports no finding.
         recordId: "truncated",
         call: { name: "lookup", input: truncated },
+        provider: JSON.stringify(truncated).slice(1, -1),
+        absent: contextual,
         blocked: true,
         error: true,
         text: `The tool input could not be parsed as JSON, so the call was not executed. Reissue the call with valid JSON arguments.\n\nInput excerpt (first ${truncated.length} of ${truncated.length} characters):\n${truncated}`,

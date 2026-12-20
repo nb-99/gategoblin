@@ -352,8 +352,9 @@ Malformed or incomplete tool arguments can bypass both hooks. OpenCode's
 can include up to 2,048 characters of raw input. The installed test confirms
 that a synthetic marker in malformed JSON reaches the client and stored
 history. The outgoing HTTP check redacts the plain marker. GateGoblin
-withholds the request if editing the original text cannot reproduce the
-redaction in a decoded fragment of incomplete arguments or a parser excerpt.
+screens incomplete arguments and parser excerpts as supplied. If Betterleaks
+misses an assignment with escaped quotes or Unicode escapes, the provider
+can receive it unchanged.
 
 In protected deployments, deny the `edit` permission for paths where `write`
 or `edit` would ask for approval. Both tools can include existing file text
@@ -444,15 +445,12 @@ A fresh request in the same session can succeed after recovery.
 Use UTF-8 JSON as serialized by `JSON.stringify`. The exact wire and embedded
 JSON strings supply [structured context](docs/adr/0019-request-context.md).
 The scanner also checks decoded keys and values, including nested objects,
-arrays and string literals. An extra formatted view exposes escaped keys,
-unusual colon spacing and leading line breaks. For assignments that depend
-on a parent or adjacent label, GateGoblin uses keywords from Betterleaks
-rules that inspect surrounding lines. A matching key can add its entire
-object to the byte budget. For an array, only the first element supplies
-context for its parent label. GateGoblin still checks every element.
-GateGoblin screens logs, source code and embedded documents as data.
-It does not reassemble secrets
-split across records inside those documents.
+arrays and string literals. [Betterleaks owns detection](docs/adr/0021-detection.md).
+GateGoblin preserves the supplied layout. An assignment that Betterleaks
+would recognize only after reformatting can pass through unchanged.
+GateGoblin decodes JSON escapes only in complete JSON values. It screens
+paths, logs and source code as supplied. It does not reassemble secrets
+split across records inside embedded documents.
 
 Only the provider's `messages` or `input` list defines a conversation.
 GateGoblin joins text blocks within a message, tool output or reasoning
