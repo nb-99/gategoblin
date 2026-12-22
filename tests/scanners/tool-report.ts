@@ -298,7 +298,7 @@ export function formatToolReport(
     : hasHostBaseline
       ? mac
         ? `recorded macOS baseline (${baselineRevision}, Apple M4 Pro)`
-        : `recorded Linux baseline (${baselineRevision}, linux/x64)`
+        : `recorded Linux baseline (${baselineRevision}, AMD EPYC 9V45)`
       : "explicit warm p95 budgets only (no recorded baseline for this host yet)";
 
   const rows = report.cases.map((entry) => {
