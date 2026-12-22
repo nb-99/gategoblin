@@ -752,6 +752,114 @@ for (const transport of ["http.request", "experimental.ws.send"]) {
     }
   });
 
+  test(`${transport} avoids duplicate context for large leading-newline and repeated tool results`, async () => {
+    const passes: number[] = [];
+    const { scanner, hooks, session } = requestHooks({
+      launch(path) {
+        const helper = startHelper(path);
+        return {
+          ...helper,
+          async scan(input, reuse) {
+            const reply = await helper.scan(input, reuse);
+            if (typeof input !== "string") passes.push(reply.bytes.length);
+            return reply;
+          },
+        };
+      },
+    });
+    try {
+      await registerRequestScreening(session, scanner);
+      const run = hooks.get(transport)!;
+      const http = transport === "http.request";
+      const contextual = createHash("sha256")
+        .update("example-16")
+        .digest("base64url")
+        .slice(0, 24);
+      const chunk = "Build completed. The report is available for review.\n";
+      const plainText = (size: number, prefix: " " | "\n", suffix = "") => {
+        const bodySize = size - prefix.length - suffix.length;
+        return (
+          prefix +
+          chunk.repeat(Math.ceil(bodySize / chunk.length)).slice(0, bodySize) +
+          suffix
+        );
+      };
+      const nestedAssignment = JSON.stringify({
+        nested: JSON.stringify({ token: contextual }),
+      });
+
+      async function runVariant(
+        size: number,
+        copies: number,
+        prefix: " " | "\n",
+        marked: boolean,
+      ) {
+        passes.length = 0;
+        const output = plainText(size, prefix, marked ? ` ${contextual}` : "");
+        const user = {
+          role: "user",
+          content: marked ? `Review ${contextual}` : "Review café",
+        };
+        const tool = (id: string, content: string) =>
+          http
+            ? { role: "tool", tool_call_id: id, content }
+            : { type: "function_call_output", call_id: id, output: content };
+        const items = [
+          user,
+          ...Array.from({ length: copies }, (_, i) =>
+            tool(`read_${i}`, output),
+          ),
+          ...(marked ? [tool("nested", nestedAssignment)] : []),
+        ];
+        const wire = JSON.stringify(
+          http
+            ? { messages: items }
+            : { instructions: "Summarize the API report.", input: items },
+        );
+        const wireBytes = Buffer.byteLength(wire);
+        const expected = marked
+          ? wire.replaceAll(contextual, "[REDACTED]")
+          : wire;
+        if (http) {
+          const event: { request: Request; response?: Response } = {
+            request: new Request("http://127.0.0.1/v1/chat/completions", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: wire,
+            }),
+          };
+          await run(event);
+          expect(
+            !event.response && (await event.request.text()) === expected,
+          ).toBeTrue();
+        } else {
+          const event = { frame: wire };
+          await run(event);
+          expect(event.frame === expected).toBeTrue();
+        }
+        expect(passes).toHaveLength(marked ? 2 : 1);
+        // At most one extra copy of one tool result beyond the wire payload.
+        expect(Math.max(...passes)).toBeLessThanOrEqual(
+          wireBytes + size + 1024,
+        );
+        return [...passes];
+      }
+
+      for (const [size, copies] of [
+        [Math.ceil(2.74 * 1024 ** 2), 1],
+        [Math.ceil(1.75 * 1024 ** 2), 2],
+      ] as const) {
+        for (const marked of [false, true]) {
+          const space = await runVariant(size, copies, " ", marked);
+          const newline = await runVariant(size, copies, "\n", marked);
+          expect(newline).toEqual(space.map((bytes) => bytes + copies));
+        }
+      }
+    } finally {
+      await scanner.close();
+    }
+  });
+
   test(`${transport} screens split replies and rejects ambiguous history`, async () => {
     const { scanner, hooks, session } = requestHooks();
     const reference = startHelper(binary);
