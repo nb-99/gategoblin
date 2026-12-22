@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   accessSync,
   constants,
@@ -8,7 +9,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { syntheticMarkers } from "../screening-corpus.ts";
 import { containsText, reply } from "./provider.ts";
 import {
   assertScannerStopped,
@@ -62,6 +62,10 @@ function completedRead(part: unknown, expected: string) {
   );
 }
 
+const syntheticMarker =
+  "ghp_" +
+  createHash("sha256").update("nix-package:github").digest("hex").slice(0, 36);
+
 async function exercise(
   pluginEntry: string,
   expectedPath: string,
@@ -70,9 +74,10 @@ async function exercise(
   using temp = mkdtempDisposableSync(join(tmpdir(), "nix-package-"));
   const root = realpathSync(temp.path);
   const prompt = `Read the sample for ${crypto.randomUUID()}.`;
-  const marker = syntheticMarkers[0];
   const fileContent =
-    mode === "benign" ? `benign-${crypto.randomUUID()}` : `sample: ${marker}`;
+    mode === "benign"
+      ? `benign-${crypto.randomUUID()}`
+      : `sample: ${syntheticMarker}`;
   const expectedResult = mode === "benign" ? fileContent : "sample: [REDACTED]";
   let sawPrompt = false;
   let sawResult = false;
@@ -86,7 +91,7 @@ async function exercise(
       if (new URL(request.url).pathname !== "/v1/chat/completions")
         return new Response(null, { status: 404 });
       const body: unknown = await request.json();
-      sawMarker ||= JSON.stringify(body).includes(marker);
+      sawMarker ||= JSON.stringify(body).includes(syntheticMarker);
       if (!record(body) || !Array.isArray(body.messages))
         return new Response(null, { status: 400 });
       const messages: unknown[] = body.messages;
@@ -157,7 +162,7 @@ async function exercise(
       "Missing persisted history",
     );
     assert(
-      !JSON.stringify(history).includes(marker),
+      !JSON.stringify(history).includes(syntheticMarker),
       "Persisted history contained unredacted synthetic marker",
     );
     const messages: unknown[] = history.data;
