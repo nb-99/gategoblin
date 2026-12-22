@@ -37,9 +37,9 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  tests:
     if: github.event_name != 'schedule'
-    name: Repository checks
+    name: Tests and static checks
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.engines && 60 || inputs.integrations && 25 || 10 }}
     steps:
@@ -48,8 +48,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-dev-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'helper/**', 'tests/scanners/helper/**') }}
+          restore-prefixes-first-match: nix-dev-${{ runner.os }}-
+          gc-max-store-size-linux: 6G
       - run: nix develop -c just install check
-      - run: nix develop -c just verify-nix
       - if: inputs.benchmark
         run: nix develop -c just bench-scanners
       - if: inputs.integrations
@@ -58,6 +62,37 @@ jobs:
         run: nix develop .#evaluation -c just bench-runtime
       - if: inputs.engines
         run: nix develop .#evaluation -c just bench-engines
+
+  verify-nix:
+    if: github.event_name != 'schedule'
+    name: Nix package verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-verify-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'helper/**', 'tests/scanners/helper/**', 'pnpm-lock.yaml') }}
+          restore-prefixes-first-match: |
+            nix-verify-${{ runner.os }}-
+            nix-dev-${{ runner.os }}-
+          gc-max-store-size-linux: 6G
+      - run: nix develop -c just verify-nix
+
+  check:
+    if: always() && github.event_name != 'schedule'
+    name: Repository checks
+    needs: [tests, verify-nix]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - if: needs.tests.result != 'success' || needs.verify-nix.result != 'success'
+        run: |
+          printf 'tests=%s verify-nix=%s\n' '${{ needs.tests.result }}' '${{ needs.verify-nix.result }}' >&2
+          exit 1
 
   requests:
     if: inputs.requests || github.event_name == 'schedule'
@@ -70,6 +105,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-dev-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'helper/**', 'tests/scanners/helper/**') }}
+          restore-prefixes-first-match: nix-dev-${{ runner.os }}-
+          gc-max-store-size-linux: 6G
       - run: nix develop -c just install
       - name: Measure the selected revision
         run: |
@@ -106,6 +146,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-dev-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'helper/**', 'tests/scanners/helper/**') }}
+          restore-prefixes-first-match: nix-dev-${{ runner.os }}-
+          gc-max-store-size-linux: 6G
       - run: nix develop -c just install
       - name: Measure the selected revision
         run: |
