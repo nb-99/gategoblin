@@ -79,6 +79,10 @@ bench-runtime:
 bench-requests:
     bun --no-install tests/scanners/requests.ts
 
+# Measure tool hook screening latency, bytes and budgets.
+bench-tools:
+    bun --no-install tests/scanners/tools.ts
+
 # Check the shipped documentation and project skills.
 docs:
     rumdl check README.md AGENTS.md CONTRIBUTING.md docs/adr .agents/skills .github/copilot-instructions.md

@@ -424,6 +424,60 @@ live progress, including `shell`. OpenCode publishes
 before the result hook and can include it in failed calls. Provider-hosted
 tools, Code Mode, durable calls and later hook edits are unsupported.
 
+#### Measure tool screening
+
+Run `nix develop -c just bench-tools` or select `tools` in the manual Checks
+workflow. Each [benchmark](tests/scanners/tools.ts) case starts a fresh Bun
+client and production helper, exercises `execute.before` or `execute.after`
+through `registerToolScreening` and measures `first_use_ms` on the first call
+after readiness before running three warmups and 50 timed trials. Workloads
+cover routine `control` payloads, 2 MiB multiline `yaml` (with `metadata` on
+`execute.after`), 10,000 repeated JSON `rows` and `multiblock` results with
+`output` and `metadata` (clean, marked, split across blocks and contextual
+repeats). Every call checks the exact expected result and fails on timeouts or
+retries (`attempts !== 1`).
+
+During warmups and timed trials, a 1 ms timer submits a concurrent short probe
+to the same scanner. `queue_p95_ms` and `queue_max_ms` report the probe's
+`ScanTiming.queueMs` waiting behind the tool call. `scanned_B` reports the mean
+helper input bytes per trial, excluding the short probe. `Bun_peak_MiB` covers
+the client, and on Linux `helper_peak_MiB` reads the live helper's peak RSS
+from `/proc` after the last trial (reported as `-` / `n/a` on macOS).
+
+To score a local run against the
+[platform-aware warm p95 budgets](tests/scanners/tool-baseline.ts) and recorded
+host baselines, run these commands inside `nix develop`:
+
+```sh
+results=$(mktemp)
+TOOL_REVISION=$(git rev-parse HEAD) TOOL_RESULTS="$results" just bench-tools
+bun --no-install tests/scanners/tool-report.ts "$results"
+rm "$results"
+```
+
+Warm p95 budgets use `helperP95Ms.routine` (5 ms) for `control` cases and
+roughly 2× host p95 for larger workloads. Heavy 2 MiB dense YAML and
+10,000-row JSON workloads exceed [MADR 0014](docs/adr/0014-lazy-re2.md)'s 25 ms
+target for 1 MiB inputs because dense configuration triggers slow Betterleaks
+patterns ([#41](https://github.com/nb-99/gategoblin/issues/41)) and
+`execute.before yaml` amplifies the 2 MiB payload roughly 4× across the
+serialized snapshot, decoded string field and combined scan (~8 MiB scanned).
+Linux budgets are provisional (~2.7× the macOS budget for heavy workloads) and
+will be confirmed or tightened once the first manual `tools` run on
+`ubuntu-latest` records Linux x86-64 timings.
+
+Required [tests](tests/scanners/tools.test.ts) run two untimed verification
+calls per case (first use and warm) with the real helper to check exact
+results, zero retries, scanned byte ceilings and first-use separation without
+gating PRs on host speed. The [report script](tests/scanners/tool-report.ts)
+scores each case independently against its platform warm p95 budget, flags
+baseline latency regressions above 15% median or 20% p95/queue p95 (with a
+0.5 ms floor to ignore sub-millisecond jitter) and reports budget misses
+separately from data or correctness errors. On a feature branch, the manual
+`tools` workflow runs the same workloads against `main` on the same Linux
+runner, writes the Markdown summary and uploads both JSON Lines artifacts
+(90 days).
+
 ### Outgoing model requests
 
 Run `nix develop --offline -c bun test tests/host/requests.test.ts` to check
