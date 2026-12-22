@@ -167,7 +167,7 @@ async function exercise(version: "2.5.0" | "2.6.4", socket: boolean) {
       socket ? { webSocket: url } : url,
       "unused",
       fixture(root, step),
-      install(root),
+      await install(root),
     );
     await withServer(
       options,

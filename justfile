@@ -57,7 +57,8 @@ architecture:
 
 # Run local tests with Bun.
 test:
-    bun test tests
+    bun test --path-ignore-patterns='**/host/**' tests
+    bun test --concurrent --max-concurrency=2 tests/host
 
 # Measure untraced subprocess costs on synthetic requests.
 bench-scanners:

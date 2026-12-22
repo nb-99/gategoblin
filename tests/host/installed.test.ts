@@ -31,7 +31,7 @@ async function blocked(admission: Promise<unknown>) {
 test("the installed plugin screens prompts and owns one helper per lifecycle", async () => {
   using temp = mkdtempDisposableSync(join(tmpdir(), "installed-"));
   const root = realpathSync(temp.path);
-  const plugin = install(root);
+  const plugin = await install(root);
   const marker = syntheticMarkers[0];
   const received: boolean[] = [];
   const provider = Bun.serve({
@@ -121,7 +121,7 @@ test("the installed plugin screens prompts and owns one helper per lifecycle", a
 test("attachment failures discard both attempts and admit only a fresh prompt after recovery", async () => {
   using temp = mkdtempDisposableSync(join(tmpdir(), "admission-failure-"));
   const root = realpathSync(temp.path);
-  const plugin = install(root);
+  const plugin = await install(root);
   const binary = join(plugin, "bin/gategoblin-scanner");
   const marker = syntheticMarkers[0];
   const received: boolean[] = [];
@@ -210,7 +210,7 @@ test("attachment failures discard both attempts and admit only a fresh prompt af
 test("admission screens inline text before the inbox, history and provider", async () => {
   using temp = mkdtempDisposableSync(join(tmpdir(), "admission-"));
   const root = realpathSync(temp.path);
-  const plugin = install(root);
+  const plugin = await install(root);
   const [promptMarker, fileMarker, multiline] = syntheticMarkers;
   const base64 = (text: string) => Buffer.from(text).toString("base64");
   const notes = `café + 100%\r\nkey: ${fileMarker}`;

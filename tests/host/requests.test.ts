@@ -229,7 +229,7 @@ function failRequest(root: string, plugin: string) {
 async function exercise(socket: boolean, order?: "first" | "last") {
   using temp = mkdtempDisposableSync(join(tmpdir(), "requests-"));
   const root = realpathSync(temp.path);
-  const plugin = install(root);
+  const plugin = await install(root);
   const other = injection(root, !!order);
   const version = order ? "2.6.4" : "2.5.0";
   const remote = provider();
@@ -329,7 +329,7 @@ for (const marked of [false, true])
         root,
         { webSocket: remote.url },
         "sample",
-        install(root),
+        await install(root),
       );
       await withServer(options, async (api) => {
         const session = await createSession(api);
@@ -383,7 +383,7 @@ for (const marked of [false, true])
 test("a long tool history can finish and accept a new prompt in the same session", async () => {
   using temp = mkdtempDisposableSync(join(tmpdir(), "history-"));
   const root = realpathSync(temp.path);
-  const plugin = install(root);
+  const plugin = await install(root);
   const files = Array.from({ length: 120 }, (_, i) => `record-${i}.txt`);
   const samples = [
     'const rows = [{"text":"hello"},{"text":"world"}]; const x = rows[0];',
