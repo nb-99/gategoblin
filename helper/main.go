@@ -109,13 +109,13 @@ func serve(redactor *redact.Redactor, r io.Reader, w io.Writer) error {
 			input = string(payload)
 		}
 
-		spans, rejectedAt, err := scanFields(redactor, input, sizes)
+		spans, prefix, rejected, err := scanFields(redactor, input, sizes)
 		if err != nil {
 			return err
 		}
-		if rejectedAt != 0 {
+		if rejected {
 			// A refusal confirms only the prefix that the helper checked.
-			err = binary.Write(out, binary.BigEndian, [3]uint32{id, encoded, rejectedBatch | uint32(rejectedAt)})
+			err = binary.Write(out, binary.BigEndian, [3]uint32{id, encoded, rejectedBatch | uint32(prefix)})
 		} else {
 			err = writeResponse(out, id, encoded, spans)
 		}
@@ -130,10 +130,12 @@ func serve(redactor *redact.Redactor, r io.Reader, w io.Writer) error {
 
 // Every standalone finding must survive at its exact offset in the combined
 // scan. Only then can the caller rely on its literal repeats and apply trust.
-func scanFields(r *redact.Redactor, input string, sizes []uint32) ([]scan.Span, int, error) {
+// Match-limit and offset-mismatch refusals return rejected=true with the count
+// of fields confirmed before the refusal.
+func scanFields(r *redact.Redactor, input string, sizes []uint32) (spans []scan.Span, prefix int, rejected bool, err error) {
 	if len(sizes) == 0 {
 		spans, err := r.Spans(input)
-		return spans, 0, err
+		return spans, 0, false, err
 	}
 	var individual []scan.Span
 	start := 0
@@ -142,22 +144,25 @@ func scanFields(r *redact.Redactor, input string, sizes []uint32) ([]scan.Span, 
 		end := start + int(size)
 		if i+1 == len(sizes) {
 			if end != len(input) {
-				return nil, 0, errInvalidBatch
+				return nil, 0, false, errInvalidBatch
 			}
 		} else if end >= len(input) || input[end] != '\n' {
-			return nil, 0, errInvalidBatch
+			return nil, 0, false, errInvalidBatch
 		}
 		// The client can prove an unchanged standalone check was empty.
 		// The complete joined scan below still checks contextual repeats.
 		if size > 0 && encoded&reuseStandalone == 0 {
 			spans, err := r.Spans(input[start:end])
 			if err != nil {
-				return nil, 0, err
+				if errors.Is(err, scan.ErrSpanMatchLimit) {
+					return nil, i, true, nil
+				}
+				return nil, 0, false, err
 			}
 			if len(individual)+len(spans) > maxSpans {
 				// The frame is already consumed. Do not scan the remaining
 				// fields, especially the potentially dense single-line wire.
-				return nil, i + 1, nil
+				return nil, i + 1, true, nil
 			}
 			for _, span := range spans {
 				span.Start += start
@@ -168,15 +173,21 @@ func scanFields(r *redact.Redactor, input string, sizes []uint32) ([]scan.Span, 
 		start = end + 1
 	}
 	combined, err := r.Spans(input)
+	if err != nil {
+		if errors.Is(err, scan.ErrSpanMatchLimit) {
+			return nil, len(sizes), true, nil
+		}
+		return nil, 0, false, err
+	}
 	for _, span := range combined {
 		if len(individual) > 0 && individual[0].Start == span.Start && individual[0].End == span.End {
 			individual = individual[1:]
 		}
 	}
 	if len(individual) != 0 {
-		return nil, len(sizes), err
+		return nil, len(sizes), true, nil
 	}
-	return combined, 0, err
+	return combined, 0, false, nil
 }
 
 func writeResponse(w io.Writer, id, origLen uint32, spans []scan.Span) error {

@@ -67,6 +67,30 @@ test("a rejected batch leaves the helper usable, but a scalar reply cannot verif
   }
 });
 
+test("a zero-prefix rejected batch leaves the helper usable, while an out-of-range prefix retires it", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "scanner-"));
+  const helper = fixture(
+    root.path,
+    `
+    if (id === 1) clean.writeUInt32BE(0x80000000, 8);
+    if (id === 3) clean.writeUInt32BE(0x80000003, 8);
+    await Bun.write(Bun.stdout, clean);
+  `,
+  );
+  try {
+    expect(await helper.scan(["é", "x"])).toMatchObject({
+      batch: "rejected",
+      prefix: 0,
+    });
+    expect((await helper.scan("next")).spans).toEqual([]);
+    await rejected(helper.scan(["é", "x"]), /^Invalid response header$/);
+    await helper.exited;
+    await rejected(helper.scan("after"), /^Helper closed$/);
+  } finally {
+    await helper.close();
+  }
+});
+
 async function rejected(result: Promise<unknown>, message: RegExp) {
   const error: unknown = await result.then(
     () => null,

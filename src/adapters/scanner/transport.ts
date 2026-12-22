@@ -198,7 +198,7 @@ export function startHelper(binary: string): HelperTransport {
       if (id !== current.id || length !== current.encodedLength) {
         return new Error("Invalid response header");
       }
-      if (length >= BATCH_FLAG && count > REJECTED_BATCH) {
+      if (length >= BATCH_FLAG && count >= REJECTED_BATCH) {
         if (chunk.length) return new Error("Excess response data");
         active = undefined;
         current.resolve(count - REJECTED_BATCH);
