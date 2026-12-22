@@ -62,4 +62,7 @@ Before publishing, install the actual npm tarball outside the checkout with
 development dependencies omitted. Verify that OpenCode loads the compiled
 entry point using the [host matrix](0010-opencode-tests.md). Repeat the load
 test with the Nix package and verify reproducible builds from pinned inputs.
-Both distribution checks remain pending until the plugin is packaged.
+The Nix flake package (`nix/package.nix`) now checks reproducible builds and
+OpenCode 2.5.0 loading via `just verify-nix`; portable npm packaging and the
+full host-matrix lifecycle checks remain tracked under
+[#20](https://github.com/nb-99/gategoblin/issues/20).

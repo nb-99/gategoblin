@@ -31,7 +31,7 @@ scan-staged:
 scan:
     betterleaks git . --revision=HEAD --include=merges,commit-messages {{scan_flags}}
 
-# Run the same checks as GitHub Actions.
+# Run local repository checks (CI also runs verify-nix).
 check: docs workflows nix scan typecheck lint fmt-check architecture test
 
 # Typecheck application and test code together.
@@ -96,3 +96,17 @@ workflows:
 nix:
     nixfmt --check flake.nix nix/*.nix
     nix flake check --no-build --all-systems
+
+# Build the Nix package, check reproducibility and closure, and verify OpenCode loads it.
+verify-nix:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pkg=$(nix build --no-link --print-out-paths .#gategoblin)
+    nix build --rebuild --no-link .#gategoblin.scannerHelper
+    nix build --rebuild --no-link .#gategoblin
+    closure=$(nix path-info -r "$pkg")
+    if printf '%s\n' "$closure" | grep -Eq '/nix/store/[^/]+-(nodejs|pnpm|typescript|scanner-helper|bun|opencode|go-)'; then
+      printf 'Unexpected development or runtime dependency in Nix package closure:\n%s\n' "$closure" >&2
+      exit 1
+    fi
+    GATEGOBLIN_NIX_PACKAGE="$pkg" bun --no-install tests/host/nix-package.ts

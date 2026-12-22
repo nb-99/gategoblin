@@ -233,3 +233,29 @@ export async function withServer<T>(
   if (child.exitCode !== 0) throw new Error("OpenCode did not stop cleanly");
   return result;
 }
+
+export function scannerPid(server: number) {
+  const result = Bun.spawnSync([
+    "pgrep",
+    "-P",
+    String(server),
+    "-f",
+    "gategoblin-scanner$",
+  ]);
+  if (result.exitCode !== 0)
+    throw new Error("Scanner helper process did not start");
+  const pid = result.stdout.toString().trim();
+  if (!/^[1-9]\d*$/.test(pid))
+    throw new Error(`Unexpected scanner PID: ${pid}`);
+  return Number(pid);
+}
+
+export function assertScannerStopped(pid: number) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if (record(error) && error.code === "ESRCH") return;
+    throw error;
+  }
+  throw new Error("Scanner survived plugin unload");
+}

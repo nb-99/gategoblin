@@ -44,6 +44,14 @@ deployment controls process isolation and credential access. See the
 [scope decision](docs/adr/0001-scope.md) and the
 [OpenCode integration test plan](docs/adr/0010-opencode-tests.md).
 
+## Flake package
+
+This repository exports `packages.<system>.default` (`gategoblin`) for
+`aarch64-darwin`, `aarch64-linux` and `x86_64-linux`, containing the compiled
+ESM plugin and its paired `bin/gategoblin-scanner` helper. Reference
+`${inputs.gategoblin.packages.${system}.default}` (or `file://${...}`) in
+OpenCode's `plugins` list when consuming GateGoblin as a Nix flake input.
+
 ## Development
 
 With Nix flakes enabled, run `nix develop -c just setup check` from the
