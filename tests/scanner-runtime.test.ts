@@ -1714,6 +1714,61 @@ test("a model batch stops at the finding limit before scanning the dense wire", 
   }
 });
 
+test("a model batch keeps the helper alive after single-field and joined match-limit rejections", async () => {
+  const diagnostics = createDiagnostics();
+  let launches = 0;
+  const scanner = createScanner({
+    binary,
+    diagnostics,
+    launch(path) {
+      launches++;
+      return startHelper(path);
+    },
+  });
+  try {
+    const overflow = (fixture + "\n").repeat(65_537);
+    const timeoutMs = 15_000;
+    const first = scanner.screenRequestFields([overflow, "tail"], {
+      timeoutMs,
+    });
+    const afterFirst = scanner.screen("content", ["after-first"]);
+    expect((await first).kind).toBe("failed");
+    expect(await afterFirst).toEqual({ kind: "clean", text: "after-first" });
+
+    const later = scanner.screenRequestFields(["clean", "", overflow, "tail"], {
+      timeoutMs,
+    });
+    const afterLater = scanner.screen("content", ["after-later"]);
+    expect((await later).kind).toBe("failed");
+    expect(await afterLater).toEqual({ kind: "clean", text: "after-later" });
+
+    const token = createHash("sha256")
+      .update("joined-match-limit")
+      .digest("base64url")
+      .slice(0, 24);
+    const repeats = `${token}\n`.repeat(65_536);
+    const joined = scanner.screenRequestFields(
+      [`token = "${token}"`, "", repeats],
+      { timeoutMs },
+    );
+    const afterJoined = scanner.screen("content", ["after-joined"]);
+    expect((await joined).kind).toBe("failed");
+    expect(await afterJoined).toEqual({ kind: "clean", text: "after-joined" });
+
+    expect(launches).toBe(1);
+    expect(diagnostics.snapshot()).toMatchObject([
+      { outcome: "failed", attempts: 1, fieldsScanned: 0 },
+      { outcome: "clean", attempts: 1, fieldsScanned: 1 },
+      { outcome: "failed", attempts: 1, fieldsScanned: 1 },
+      { outcome: "clean", attempts: 1, fieldsScanned: 1 },
+      { outcome: "failed", attempts: 1, fieldsScanned: 2 },
+      { outcome: "clean", attempts: 1, fieldsScanned: 1 },
+    ]);
+  } finally {
+    await scanner.close();
+  }
+}, 30000);
+
 test("a full tool batch screens the last field and reports the actual work", async () => {
   const diagnostics = createDiagnostics();
   const scanner = createScanner({ binary, diagnostics });
