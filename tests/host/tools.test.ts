@@ -105,7 +105,7 @@ async function verifyTools(
   const fault = mode === "fault";
   using temp = mkdtempDisposableSync(join(tmpdir(), "tools-"));
   const root = realpathSync(temp.path);
-  const plugin = install(root);
+  const plugin = await install(root);
   const tool = join(root, "controlled");
   mkdirSync(tool);
   writeFileSync(
@@ -342,7 +342,7 @@ async function verifyTools(
 test("default glob and multi-match grep deliver all 100 files and redact marked lines", async () => {
   using temp = mkdtempDisposableSync(join(tmpdir(), "search-"));
   const root = realpathSync(temp.path);
-  const plugin = install(root);
+  const plugin = await install(root);
   const files = Array.from({ length: 100 }, (_, i) => `record-${i}.txt`);
   const requests: unknown[] = [];
   let call: Parameters<typeof completion>[0];

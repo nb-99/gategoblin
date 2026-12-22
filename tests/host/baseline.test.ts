@@ -86,7 +86,7 @@ async function exercise(mode: "baseline" | "disconnected" | "screened") {
       directory,
       provider.baseURL,
       screened ? `sample: ${syntheticMarkers[0]}` : result,
-      ...(screened ? [install(directory)] : []),
+      ...(screened ? [await install(directory)] : []),
     );
     const session = await withServer(options, async (api) => {
       const session = await createSession(api);
