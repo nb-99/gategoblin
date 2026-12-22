@@ -211,7 +211,9 @@ function buildFixture(spec: ToolCaseSpec): BeforeFixture | AfterFixture {
       case "multiblock":
         throw new Error("multiblock is only defined for execute.after");
     }
-    const inputBytes = Buffer.byteLength(JSON.stringify(input));
+    const inputJson = JSON.stringify(input);
+    const inputBytes = Buffer.byteLength(inputJson);
+    const inputDigest = createHash("sha256").update(inputJson).digest("hex");
     return {
       hook: "execute.before",
       inputBytes,
@@ -223,6 +225,12 @@ function buildFixture(spec: ToolCaseSpec): BeforeFixture | AfterFixture {
             throw new Error(`Unexpected rejection in ${caseKey(spec)}`);
           if (event.input !== originalInput)
             throw new Error(`Input reference changed in ${caseKey(spec)}`);
+          if (
+            createHash("sha256")
+              .update(JSON.stringify(event.input))
+              .digest("hex") !== inputDigest
+          )
+            throw new Error(`Input mutated in ${caseKey(spec)}`);
           return;
         }
         if (!(error instanceof Error) || error.message !== blockedMessage)
@@ -263,7 +271,7 @@ function buildFixture(spec: ToolCaseSpec): BeforeFixture | AfterFixture {
         outcome === "clean"
           ? {
               content: [{ type: "text", text: yamlBody }],
-              metadata,
+              metadata: { ...metadata },
             }
           : {
               content: [
@@ -324,14 +332,17 @@ function buildFixture(spec: ToolCaseSpec): BeforeFixture | AfterFixture {
         outcome === "clean"
           ? {
               content: expectedContent,
-              metadata,
-              output: structuredOutput,
+              metadata: { ...metadata },
+              output: { ...structuredOutput },
             }
           : { content: expectedContent };
       break;
     }
   }
   const inputBytes = Buffer.byteLength(JSON.stringify(result));
+  const expectedDigest = createHash("sha256")
+    .update(JSON.stringify(expected))
+    .digest("hex");
   return {
     hook: "execute.after",
     inputBytes,
@@ -339,6 +350,12 @@ function buildFixture(spec: ToolCaseSpec): BeforeFixture | AfterFixture {
     createEvent: () => ({ status: "completed", result }),
     verify(event) {
       deepStrictEqual(event.result, expected);
+      if (
+        createHash("sha256")
+          .update(JSON.stringify(event.result))
+          .digest("hex") !== expectedDigest
+      )
+        throw new Error(`Result mutated in ${caseKey(spec)}`);
     },
   };
 }
