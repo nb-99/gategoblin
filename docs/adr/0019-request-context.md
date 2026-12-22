@@ -1,6 +1,6 @@
 ---
-status: proposed
-date: 2026-12-19
+status: accepted
+date: 2026-12-22
 ---
 
 # Use the supplied JSON as structured request context
@@ -25,7 +25,7 @@ Betterleaks](0021-detection.md) and preserve its findings across edits.
 
 ## Decision outcome
 
-Propose using the wire and embedded JSON strings as structured context.
+Use the wire and embedded JSON strings as structured context.
 Require the wire to round-trip exactly. Reject lost members in embedded
 documents. Use the original layout regardless of keys, spacing or content.
 

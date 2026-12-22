@@ -1,6 +1,6 @@
 ---
-status: proposed
-date: 2026-12-19
+status: accepted
+date: 2026-12-22
 ---
 
 # Expand one complete model request at a time
@@ -25,7 +25,7 @@ the [single helper and scanner queue](0014-lazy-re2.md).
 
 ## Decision outcome
 
-Propose one preparation slot per plugin instance. Count raw HTTP bodies and
+Use one preparation slot per plugin instance. Count raw HTTP bodies and
 WebSocket frames against the same 32 requests and 32 MiB from first read
 through verification. Take the slot in order of complete input and keep it
 through the initial scan, any rewrite and verification. Preserve the
