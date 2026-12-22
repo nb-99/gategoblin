@@ -12,31 +12,14 @@ import { passReadiness, writeHelper } from "../scanner-fixture.ts";
 import { syntheticMarkers } from "../screening-corpus.ts";
 import { install } from "./install.ts";
 import { containsText, reply } from "./provider.ts";
-import { createSession, project, record, withServer } from "./server.ts";
-
-function scannerPid(server: number) {
-  const result = Bun.spawnSync([
-    "pgrep",
-    "-P",
-    String(server),
-    "-f",
-    "gategoblin-scanner$",
-  ]);
-  expect(result.exitCode).toBe(0);
-  const pid = result.stdout.toString().trim();
-  expect(pid).toMatch(/^[1-9]\d*$/);
-  return Number(pid);
-}
-
-function stopped(pid: number) {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if (record(error) && error.code === "ESRCH") return;
-    throw error;
-  }
-  throw new Error("Scanner survived plugin unload");
-}
+import {
+  assertScannerStopped,
+  createSession,
+  project,
+  record,
+  scannerPid,
+  withServer,
+} from "./server.ts";
 
 async function blocked(admission: Promise<unknown>) {
   const failure = await admission.catch((error: unknown) => error);
@@ -108,10 +91,10 @@ test("the installed plugin screens prompts and owns one helper per lifecycle", a
         }),
       );
       await api("location/reload", {});
-      stopped(first.scanner);
+      assertScannerStopped(first.scanner);
       return exercise(3);
     });
-    stopped(last.scanner);
+    assertScannerStopped(last.scanner);
     // Without a matching helper the hook must still block admission.
     const binary = join(plugin, "bin/gategoblin-scanner");
     renameSync(binary, join(root, "unavailable"));

@@ -26,8 +26,12 @@ the decision. A milestone tracks delivery, not acceptance of a proposal.
 1. Start a focused branch from `main`. Read the relevant decisions and
    [engineering rules](.agents/skills/gategoblin-engineering/SKILL.md).
 2. Enter `nix develop`. Run `just setup` once per checkout to install locked
-   dependencies and Lefthook. After a lockfile change, run `just install`.
-3. Run `just check` before pushing. CI runs `just install check` with full
+   dependencies and Lefthook. After a `pnpm-lock.yaml` change, run
+   `just install` and refresh `pnpmDeps.hash` in [nix/package.nix](nix/package.nix)
+   (set it to `lib.fakeHash`, run `nix build .#gategoblin` and copy the
+   reported `got:` hash).
+3. Run `just check` (and `just verify-nix` after packaging or Nix changes)
+   before pushing. CI runs `just install check` and `just verify-nix` with full
    Git history. Run `just` to list individual checks.
 4. Use [Conventional Commits](https://www.conventionalcommits.org/). Give
    the pull request a conventional title too, since a squash uses it as the
@@ -271,8 +275,17 @@ scanner in a host-specific test tarball. The test installs it offline without
 development dependencies. It checks `session.prompt` redaction at the provider
 and in history after restart, provider request counts, helper reuse and cleanup
 across reload and shutdown, and blocked admission without the helper.
-Portable npm and Nix installation
-remain [separate work](https://github.com/nb-99/gategoblin/issues/20).
+
+The flake also exports `packages.<system>.default` (alias `gategoblin`) via
+[nix/package.nix](nix/package.nix) with compiled ESM and the paired
+`bin/gategoblin-scanner` binary and no runtime Node or development-tool
+dependencies. Run `nix develop -c just verify-nix` to build the package, check
+bit-for-bit reproducibility of both `gategoblin` and its `scannerHelper` binary
+with `nix build --rebuild`, assert a clean runtime closure via `nix path-info`,
+and verify that OpenCode loads the built `/nix/store` path directly (both plain
+path and `file://` URI) and screens a benign control and a synthetic marker.
+Portable public npm distribution remains deferred under
+[#20](https://github.com/nb-99/gategoblin/issues/20).
 
 ### Prompt admission
 

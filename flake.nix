@@ -1,5 +1,5 @@
 {
-  description = "GateGoblin development tools";
+  description = "GateGoblin plugin and development tools";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
@@ -13,6 +13,19 @@
       ];
     in
     {
+      packages = forSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          scannerHelper = pkgs.callPackage ./nix/scanner-helper.nix { };
+          gategoblin = pkgs.callPackage ./nix/package.nix { inherit scannerHelper; };
+        in
+        {
+          default = gategoblin;
+          inherit gategoblin;
+        }
+      );
+
       devShells = forSystems (
         system:
         let
