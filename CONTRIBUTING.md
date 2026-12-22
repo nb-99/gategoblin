@@ -455,16 +455,18 @@ bun --no-install tests/scanners/tool-report.ts "$results"
 rm "$results"
 ```
 
-Warm p95 budgets use `helperP95Ms.routine` (5 ms) for `control` cases and
-roughly 2× host p95 for larger workloads. Heavy 2 MiB dense YAML and
-10,000-row JSON workloads exceed [MADR 0014](docs/adr/0014-lazy-re2.md)'s 25 ms
-target for 1 MiB inputs because dense configuration triggers slow Betterleaks
-patterns ([#41](https://github.com/nb-99/gategoblin/issues/41)) and
-`execute.before yaml` amplifies the 2 MiB payload roughly 4× across the
-serialized snapshot, decoded string field and combined scan (~8 MiB scanned).
-Linux budgets are provisional (~2.7× the macOS budget for heavy workloads) and
-will be confirmed or tightened once the first manual `tools` run on
-`ubuntu-latest` records Linux x86-64 timings.
+Warm p95 budgets use `helperP95Ms.routine` (5 ms) for `control` cases, fixed
+10 ms (macOS) and 15 ms (Linux) budgets for `multiblock` jitter headroom and
+roughly 2× host p95 for heavy `yaml` and `rows` workloads, confirmed against
+recorded baselines from `e574ad0` on
+[Linux x86-64](https://github.com/nb-99/gategoblin/actions/runs/51137055175)
+(AMD EPYC 9V45) and macOS ARM64 (Apple M4 Pro), both with Bun 1.4.5 and
+Betterleaks 2.0.3. Heavy 2 MiB dense YAML and 10,000-row JSON workloads exceed
+[MADR 0014](docs/adr/0014-lazy-re2.md)'s 25 ms target for 1 MiB inputs because
+dense configuration triggers slow Betterleaks patterns
+([#41](https://github.com/nb-99/gategoblin/issues/41)) and `execute.before yaml`
+amplifies the 2 MiB payload roughly 4× across the serialized snapshot, decoded
+string field and combined scan (~8 MiB scanned).
 
 Required [tests](tests/scanners/tools.test.ts) run two untimed verification
 calls per case (first use and warm) with the real helper to check exact

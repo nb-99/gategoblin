@@ -27,6 +27,8 @@ function syntheticSet(
     if (key === omit) continue;
     const budget = budgetForPlatform(spec, platform);
     const mac = platform === "darwin" && arch === "arm64";
+    const linux = platform === "linux" && arch === "x64";
+    const recorded = mac ? spec.macOS : linux ? spec.linux : undefined;
     const base: ToolMeasurementRow = {
       hook: spec.hook,
       workload: spec.workload,
@@ -35,12 +37,18 @@ function syntheticSet(
       scanned_B: spec.scannedBytesCeiling,
       attempts: 1,
       first_use_ms: budget * 2,
-      median_ms: mac ? spec.macOS.medianMs : Number((budget * 0.4).toFixed(2)),
-      p95_ms: mac ? spec.macOS.p95Ms : Number((budget * 0.5).toFixed(2)),
-      queue_p95_ms: mac ? spec.macOS.queueP95Ms : 0,
-      queue_max_ms: mac ? spec.macOS.queueP95Ms : 0,
-      Bun_peak_MiB: mac ? spec.macOS.clientMiB : 40,
-      helper_peak_MiB: platform === "linux" ? 35 : null,
+      median_ms: recorded
+        ? recorded.medianMs
+        : Number((budget * 0.4).toFixed(2)),
+      p95_ms: recorded ? recorded.p95Ms : Number((budget * 0.5).toFixed(2)),
+      queue_p95_ms: recorded ? recorded.queueP95Ms : 0,
+      queue_max_ms: recorded ? recorded.queueP95Ms : 0,
+      Bun_peak_MiB: recorded ? recorded.clientMiB : 40,
+      helper_peak_MiB: recorded
+        ? recorded.helperMiB
+        : platform === "linux"
+          ? 35
+          : null,
     };
     cases.set(key, { ...base, ...overrides[key] });
   }
@@ -79,6 +87,15 @@ test("samples within every warm p95 budget pass with zero misses even when first
   expect(report.flagged).toHaveLength(0);
   const summary = formatToolReport(report, samples);
   expect(summary).toContain("0 budget misses, 0 cases to investigate");
+  expect(summary).toContain("recorded Linux baseline (e574ad0, AMD EPYC 9V45)");
+
+  const unrecorded = syntheticSet({}, { platform: "linux", arch: "arm64" });
+  const unrecordedReport = scoreToolReport(unrecorded);
+  expect(unrecordedReport.passed).toBeTrue();
+  expect(unrecordedReport.flagged).toHaveLength(0);
+  expect(formatToolReport(unrecordedReport, unrecorded)).toContain(
+    "explicit warm p95 budgets only",
+  );
 });
 
 test("a latency regression in one workload trips only that workload's platform warm p95 budget", () => {
