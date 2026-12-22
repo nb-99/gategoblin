@@ -14,8 +14,8 @@
     "bin/gategoblin-scanner"
   ],
   "devDependencies": {
-    "@opencode/plugin": "2.5.1",
-    "@types/bun": "1.4.5",
+    "@opencode/plugin": "2.6.4",
+    "@types/bun": "1.5.0",
     "dependency-cruiser": "18.9.1",
     "eslint": "10.17.0",
     "fast-check": "5.0.1",
