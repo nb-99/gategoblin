@@ -24,6 +24,10 @@ on:
         description: Measure outgoing model request screening
         type: boolean
         default: false
+      tools:
+        description: Measure tool hook screening latency and budgets
+        type: boolean
+        default: false
       engines:
         description: Compare regex engines and compilation modes
         type: boolean
@@ -87,5 +91,41 @@ jobs:
         with:
           name: outgoing-requests-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/requests/*.jsonl
+          if-no-files-found: error
+          retention-days: 90
+
+  tools:
+    if: inputs.tools
+    name: Tool screening budgets
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - run: nix develop -c just install
+      - name: Measure the selected revision
+        run: |
+          mkdir "$RUNNER_TEMP/tools"
+          nix develop -c env TOOL_REVISION="$GITHUB_SHA" TOOL_RESULTS="$RUNNER_TEMP/tools/current.jsonl" just bench-tools
+      - name: Run the same workloads against main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          base="$RUNNER_TEMP/main"
+          mkdir "$base"
+          revision=$(git rev-parse refs/remotes/origin/main)
+          git archive "$revision" | tar -x -C "$base"
+          cp tests/scanners/tools.ts "$base/tests/scanners/tools.ts"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$base/node_modules"
+          nix develop "path:$base" -c env TOOL_REVISION="$revision" TOOL_RESULTS="$RUNNER_TEMP/tools/main.jsonl" bun --no-install "$base/tests/scanners/tools.ts"
+      - name: Report budgets without gating on host speed
+        run: nix develop -c bun --no-install tests/scanners/tool-report.ts "$RUNNER_TEMP/tools"/*.jsonl >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tool-screening-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tools/*.jsonl
           if-no-files-found: error
           retention-days: 90
