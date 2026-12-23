@@ -86,10 +86,20 @@ function fixture(root: string) {
 async function exercise(socket: boolean) {
   using temp = mkdtempDisposableSync(join(tmpdir(), "auxiliary-"));
   const root = realpathSync(temp.path);
-  const calls: { kind: string | null; body: string; transport: string }[] = [];
+  const calls: {
+    kind: string | null;
+    body: string;
+    transport: string;
+    responseId: string;
+  }[] = [];
   let hooksAgree = true;
   function answer(body: string, transport: string, kind: string | null) {
-    calls.push({ body, transport, kind });
+    calls.push({
+      body,
+      transport,
+      kind,
+      responseId: `resp_${calls.length + 1}`,
+    });
     if (kind === "title") return "Release plan";
     if (kind === "generate") return "Session result";
     if (kind === "compaction") return `## Objective\n- ${sample("summary")}`;
@@ -231,14 +241,15 @@ async function exercise(socket: boolean) {
   expect(turns.map((c) => c.transport)).toEqual(
     Array<string>(5).fill(socket ? "ws" : path),
   );
+  const priorRootResponse = turns[1]!.responseId;
   expect(
-    turns.map((turn) =>
-      turn.body.includes(guidance)
-        ? "guidance"
-        : turn.body.includes("previous_response_id")
-          ? "continued"
-          : "missing",
-    ),
+    turns.map((turn) => {
+      if (turn.body.includes(guidance)) return "guidance";
+      const parsed: unknown = JSON.parse(turn.body);
+      return record(parsed) && parsed.previous_response_id === priorRootResponse
+        ? "continued"
+        : "missing";
+    }),
   ).toEqual([
     "guidance",
     "guidance",

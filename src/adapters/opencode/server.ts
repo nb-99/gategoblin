@@ -20,8 +20,9 @@ export const AGENT_GUIDANCE = [
   "# GateGoblin",
   "",
   "GateGoblin screens prompts, tool calls, tool responses and outgoing model requests for secrets.",
-  "- Treat `[REDACTED]` in prompts, tool results or errors as an intentional redaction, not literal content. Do not write `[REDACTED]` into files or try to recover, encode, split or re-read the hidden value through another tool.",
-  "- When a tool call or response is refused or withheld by GateGoblin (for example, `Revise the tool name or arguments to remove flagged values.` or `GateGoblin withheld the tool response...`), do not retry the same payload or obfuscate it to bypass screening. Remove the flagged value, or report a likely false positive or scanner error to the user.",
+  "- Treat a GateGoblin `[REDACTED]` placeholder in prompts, tool results or errors as an intentional redaction, not literal content. Do not substitute it into files in place of the hidden value or try to recover, encode, split or re-read the hidden value through another tool.",
+  "- When GateGoblin refuses a tool call (`Revise the tool name or arguments to remove flagged values.`), do not retry the same payload, obfuscate it, or drop flagged values in a way that changes the action's effect; ask the user to revise it or confirm a likely false positive.",
+  "- When GateGoblin withholds a tool response or cannot verify a call (`GateGoblin withheld the tool response...` or `GateGoblin could not verify...`), report the screening failure to the user instead of re-running side-effecting calls to recover withheld output.",
 ].join("\n");
 
 export default {
