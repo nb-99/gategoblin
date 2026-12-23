@@ -1,7 +1,7 @@
 import type { SessionPrompt } from "@opencode/plugin/promise/session";
 import { expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { inspectDataAttachment } from "../../src/adapters/opencode/attachment.ts";
+import { decodeInlineText } from "../../src/adapters/opencode/attachment.ts";
 import { screenPrompt } from "../../src/adapters/opencode/server.ts";
 import { MAX_INPUT_BYTES } from "../../src/adapters/scanner/transport.ts";
 import { PNG_1X1_BASE64 } from "./provider.ts";
@@ -39,101 +39,104 @@ test("admission reserves both styled views before decoding another file or submi
   expect(submissions).toBe(1);
 });
 
-test("the text check counts styling controls against UTF-8 bytes", () => {
-  const resets = "\x1b[m".repeat(6);
-  const body = resets + "é";
-  const result = inspectDataAttachment(`data:text/plain,${body}`, 20);
-  expect(result).toEqual({ kind: "text", text: body, plain: "é" });
-  expect(() => inspectDataAttachment(`data:text/plain,${resets}x`, 20)).toThrow(
-    "styling",
-  );
-});
-
-test("the decoded UTF-8 byte budget applies to raw, mixed and base64 text", async () => {
+test("the decoded UTF-8 byte budget applies to raw, mixed and base64 inline text", async () => {
   await fc.assert(
     fc.property(fc.string({ unit: "grapheme" }), (value) => {
       const text = `café 🗝 ${value}`;
+      if (text.includes("\0")) return true;
       const bytes = Buffer.byteLength(text);
       for (const uri of [
         `data:text/plain,${text.replaceAll("%", "%25")}`,
         `data:text/plain,café ${encodeURIComponent(`🗝 ${value}`)}`,
         `data:text/plain;charset=utf-8;base64,${Buffer.from(text).toString("base64")}`,
+        `data:,${encodeURIComponent(text)}`,
       ]) {
-        const body = inspectDataAttachment(uri, bytes);
-        if (body.kind !== "text" || body.text !== text || body.plain !== text)
-          return false;
-        expect(() => inspectDataAttachment(uri, bytes - 1)).toThrow();
+        const body = decodeInlineText(uri, bytes);
+        if (body.kind !== "text" || body.text !== text) return false;
+        expect(() => decodeInlineText(uri, bytes - 1)).toThrow("8 MiB");
       }
       return true;
     }),
   );
 });
 
-test("data URLs classify non-text media vs disguised inline text like OpenCode", () => {
+test("decodeInlineText screens declared text and passes non-scannable media and binary through", () => {
   expect(
-    inspectDataAttachment(`data:image/png;base64,${PNG_1X1_BASE64}`, 64),
-  ).toEqual({ kind: "media" });
+    decodeInlineText(`data:image/png;base64,${PNG_1X1_BASE64}`, 64),
+  ).toEqual({ kind: "passthrough" });
   expect(
-    inspectDataAttachment(
+    decodeInlineText(
       `data:application/pdf;base64,${Buffer.from("%PDF-1.4\n").toString("base64")}`,
       64,
     ),
-  ).toEqual({ kind: "media" });
+  ).toEqual({ kind: "passthrough" });
   expect(
-    inspectDataAttachment("data:application/octet-stream;base64,/w==", 64),
-  ).toEqual({ kind: "media" });
-  // Valid UTF-8 text disguised as an image is still sniffed as text/plain by OpenCode.
-  const disguised = inspectDataAttachment(
-    `data:image/png;base64,${Buffer.from("token = secret").toString("base64")}`,
-    64,
-  );
-  expect(disguised).toEqual({
-    kind: "text",
-    text: "token = secret",
-    plain: "token = secret",
-  });
-  // Truncated multi-byte UTF-8 tails are accepted by OpenCode's streaming
-  // TextDecoder, so GateGoblin must classify and screen them as text too.
-  const truncated = Buffer.concat([
-    Buffer.from("token = secret\n"),
-    Buffer.from([0xe2, 0x82]),
-  ]).toString("base64");
-  for (const mime of ["text/plain", "application/octet-stream", "image/png"]) {
-    expect(
-      inspectDataAttachment(`data:${mime};base64,${truncated}`, 64),
-    ).toEqual({
-      kind: "text",
-      text: "token = secret\n\ufffd",
-      plain: "token = secret\n\ufffd",
-    });
-  }
-  // Invalid mid-stream UTF-8 is not streaming UTF-8 (binary/media, rejected as text/plain).
-  const invalidMid = Buffer.concat([
-    Buffer.from("token = "),
-    Buffer.from([0xe2, 0x82, 0x20]),
-  ]).toString("base64");
+    decodeInlineText("data:application/octet-stream;base64,/w==", 64),
+  ).toEqual({ kind: "passthrough" });
   expect(
-    inspectDataAttachment(
-      `data:application/octet-stream;base64,${invalidMid}`,
+    decodeInlineText(
+      `data:application/octet-stream;base64,${Buffer.from("KEY=val\n").toString("base64")}`,
       64,
     ),
-  ).toEqual({ kind: "media" });
-  expect(() =>
-    inspectDataAttachment(`data:text/plain;base64,${invalidMid}`, 64),
-  ).toThrow("UTF-8");
-  // Non-canonical base64 is rejected regardless of declared type.
-  for (const bad of ["YR==", "====", "YQ= ", "AA==AAAA", "Y-=="]) {
-    expect(() =>
-      inspectDataAttachment(`data:image/png;base64,${bad}`, 64),
-    ).toThrow("canonical base64");
-  }
-  // Explicit text/plain still rejects media signatures and invalid UTF-8.
-  expect(() =>
-    inspectDataAttachment(`data:text/plain;base64,${PNG_1X1_BASE64}`, 256),
-  ).toThrow();
-  expect(() =>
-    inspectDataAttachment("data:text/plain;base64,/w==", 64),
-  ).toThrow();
+  ).toEqual({
+    kind: "text",
+    text: "KEY=val\n",
+    mime: "application/octet-stream",
+  });
+  // Oversized application/octet-stream passes through rather than throwing.
+  expect(
+    decodeInlineText(
+      `data:application/octet-stream;base64,${Buffer.from("x".repeat(128)).toString("base64")}`,
+      64,
+    ),
+  ).toEqual({ kind: "passthrough" });
+  // Fallback MIME parameters are stripped before checking SCANNABLE_MIME.
+  expect(
+    decodeInlineText(
+      `data:;base64,${Buffer.from('{"a":1}').toString("base64")}`,
+      64,
+      "application/json; charset=utf-8",
+    ),
+  ).toEqual({ kind: "text", text: '{"a":1}', mime: "application/json" });
+  // Non-UTF-8 or NUL-containing data:text/plain is non-scannable binary and passes through.
+  expect(decodeInlineText("data:text/plain;base64,/w==", 64)).toEqual({
+    kind: "passthrough",
+  });
+  expect(decodeInlineText("data:text/plain,%00binary", 64)).toEqual({
+    kind: "passthrough",
+  });
+  // Structured text MIME subtypes (JSON, YAML, XML) are decoded as text,
+  // while non-text media (including SVG and archives) pass through untouched.
+  const styled = decodeInlineText(
+    `data:text/markdown;base64,${Buffer.from("\x1b[31m# Title\x1b[0m").toString("base64")}`,
+    64,
+  );
+  expect(styled).toEqual({
+    kind: "text",
+    text: "\x1b[31m# Title\x1b[0m",
+    mime: "text/markdown",
+  });
+  expect(
+    decodeInlineText(
+      `data:application/json;base64,${Buffer.from('{"a":1}').toString("base64")}`,
+      64,
+    ),
+  ).toEqual({ kind: "text", text: '{"a":1}', mime: "application/json" });
+  expect(
+    decodeInlineText(
+      `data:application/x-yaml;base64,${Buffer.from("key: val\n").toString("base64")}`,
+      64,
+    ),
+  ).toEqual({ kind: "text", text: "key: val\n", mime: "application/x-yaml" });
+  expect(
+    decodeInlineText(
+      `data:image/svg+xml;base64,${Buffer.from("<svg/>").toString("base64")}`,
+      64,
+    ),
+  ).toEqual({ kind: "passthrough" });
+  expect(decodeInlineText("data:application/zip;base64,UEsFBg==", 64)).toEqual({
+    kind: "passthrough",
+  });
 });
 
 test("screenPrompt screens references, mentions, skills, agents and plain JSON metadata", async () => {
@@ -171,6 +174,10 @@ test("screenPrompt screens references, mentions, skills, agents and plain JSON m
           uri: `media:${"a".repeat(64)}`,
           name: "stored.png",
         },
+        {
+          uri: "https://example.com/public.txt",
+          name: "remote.txt",
+        },
       ],
       agents: [
         { name: "explore", mention: { start: 24, end: 32, text: "@explore" } },
@@ -184,6 +191,7 @@ test("screenPrompt screens references, mentions, skills, agents and plain JSON m
   await screenPrompt(cleanEvent, scanner);
   expect(seen).toHaveLength(1);
   expect(seen[0]).toContain("file:///tmp/sample.txt?start=1&end=5");
+  expect(seen[0]).toContain("https://example.com/public.txt");
   expect(seen[0]).toContain("explore");
   expect(seen[0]).toContain("lint");
   expect(seen[0]).toContain("tui");
@@ -229,6 +237,12 @@ test("screenPrompt screens references, mentions, skills, agents and plain JSON m
     {
       prompt: {
         text: "SECRET_VALUE",
+        files: [{ uri: "https://example.com/SECRET_VALUE" }],
+      },
+    },
+    {
+      prompt: {
+        text: "SECRET_VALUE",
         files: [
           {
             uri: "data:text/plain,ok",
@@ -261,37 +275,21 @@ test("screenPrompt screens references, mentions, skills, agents and plain JSON m
     expect(blocked.prompt.text).toBe("SECRET_VALUE");
   }
 
-  // Unsupported schemes and non-plain metadata are rejected before scanning.
+  // Non-plain metadata is rejected before scanning.
   const before = seen.length;
-  const invalidCases: [Pick<SessionPrompt, "prompt" | "metadata">, string][] = [
-    [
-      {
-        prompt: {
-          text: "ok",
-          files: [{ uri: "https://example.com/file.txt" }],
-        },
+  const invalid: Pick<SessionPrompt, "prompt" | "metadata"> = {
+    prompt: { text: "ok" },
+    metadata: {
+      get sneaky() {
+        return "SECRET_VALUE";
       },
-      "Use a file:, data: or media:",
-    ],
-    [
-      {
-        prompt: { text: "ok" },
-        metadata: {
-          get sneaky() {
-            return "SECRET_VALUE";
-          },
-        },
-      },
-      "plain JSON metadata",
-    ],
-  ];
-  for (const [invalid, expected] of invalidCases) {
-    const error = await screenPrompt(invalid, scanner).catch(
-      (failure: unknown) => failure,
-    );
-    expect(
-      error instanceof Error && error.message.includes(expected),
-    ).toBeTrue();
-  }
+    },
+  };
+  const error = await screenPrompt(invalid, scanner).catch(
+    (failure: unknown) => failure,
+  );
+  expect(
+    error instanceof Error && error.message.includes("plain JSON metadata"),
+  ).toBeTrue();
   expect(seen.length).toBe(before);
 });

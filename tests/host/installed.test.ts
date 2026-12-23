@@ -394,26 +394,8 @@ test("admission screens inline text before the inbox, history and provider", asy
         }),
       );
       for (const file of [
-        { uri: `https://example.com/sample.txt` },
+        { uri: `https://example.com/${fileMarker}` },
         { uri: `file://${options.cwd}/${fileMarker}.txt` },
-        { uri: "data:text/plain,%FF" },
-        { uri: "data:text/plain;base64,/w==" },
-        { uri: "data:text/plain;base64,YQ" },
-        { uri: "data:text/plain,%00binary" },
-        { uri: "data:text/plain,%1B%5B2J" },
-        { uri: "data:text/plain,%1B%5B31m%1B%5B2K" },
-        { uri: "data:text/plain,%1B%5B31" },
-        { uri: "data:text/plain,%1B%5B31m%25PDF-1.4" },
-        { uri: `data:text/plain;base64,${base64("\x1b[m".repeat(64))}` },
-        { uri: `data:text/plain;base64,${base64(pdf + "\x1b[m".repeat(64))}` },
-        // Shortening the marker pushes ESC bytes above the host's text limit.
-        {
-          uri: `data:text/plain;base64,${base64(pdf + promptMarker + "\n" + "\x1b[m".repeat(120))}`,
-        },
-        { uri: "data:text/plain,%25PDF-1.4%20example" },
-        { uri: `data:text/plain;base64,${base64("GIF89a example")}` },
-        { uri: "data:text/plain,RIFF1234WAVE" },
-        { uri: `data:text/plain,${encodeURIComponent("🗝ftypisom")}` },
         { ...inline, source: { type: "uri", uri: `file:///${fileMarker}` } },
       ]) {
         await blocked(
@@ -427,7 +409,6 @@ test("admission screens inline text before the inbox, history and provider", asy
         { metadata: { sample: fileMarker } },
         { agents: [{ name: fileMarker }] },
         { skills: [{ id: fileMarker }] },
-        { files: Array(33).fill(inline) },
       ])
         await blocked(
           api(`${rejected}/prompt`, { text: input.text, ...extra }),
@@ -548,6 +529,13 @@ for (const socket of [false, true]) {
       writeFileSync(join(entriesDir, `leak-${dirMarker}.txt`), "ok");
       const pngPath = join(options.cwd, "shot.png");
       writeFileSync(pngPath, pngBytes);
+      // 4 MiB PDF (> 5.3 MiB base64) would exceed the 8 MiB text scan budget if
+      // outgoing request screening did not skip non-text media payloads.
+      const pdfPath = join(options.cwd, "report.pdf");
+      const pdfHeader = Buffer.from("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
+      const pdfBytes = Buffer.alloc(4 * 1024 * 1024, 0x20);
+      pdfHeader.copy(pdfBytes);
+      writeFileSync(pdfPath, pdfBytes);
 
       const skillDir = join(
         root,
@@ -564,19 +552,11 @@ for (const socket of [false, true]) {
 
       await withServer(options, async (api) => {
         // Turn 1: @file (range), @dir, @agent, /skill, metadata, inline PNG,
-        // file: PNG, and disguised UTF-8 text declared as image/png.
+        // file: PNG, 4 MiB file: PDF, and disguised UTF-8 text declared as image/png.
         const session = await createSession(api);
         const disguised = Buffer.from(`disguised=${disguisedMarker}`).toString(
           "base64",
         );
-        const truncatedFlagged = Buffer.concat([
-          Buffer.from(`truncated=${truncatedMarker}\n`),
-          Buffer.from([0xe2, 0x82]),
-        ]).toString("base64");
-        const truncatedClean = Buffer.concat([
-          Buffer.from("clean-truncated-log\n"),
-          Buffer.from([0xe2, 0x82]),
-        ]).toString("base64");
         await api(`${session}/prompt`, {
           text: "Review @notes.txt @entries @build /release-check",
           metadata: { source: "tui", nested: { turn: 1 } },
@@ -613,40 +593,28 @@ for (const socket of [false, true]) {
               name: "shot.png",
             },
             {
+              uri: `file://${pdfPath}`,
+              name: "report.pdf",
+            },
+            {
               uri: `data:image/png;base64,${disguised}`,
               name: "disguised.txt",
-            },
-            {
-              uri: `data:application/octet-stream;base64,${truncatedFlagged}`,
-              name: "truncated-flagged.log",
-            },
-            {
-              uri: `data:text/plain;base64,${truncatedClean}`,
-              name: "truncated-clean.log",
             },
           ],
         });
         await api(`experimental/${session}/wait`, {});
 
-        // Disguised, truncated and mention text were redacted at admission before storage.
+        // Mention text was redacted at admission before storage.
         const history = JSON.stringify(await api(`${session}/message`));
-        expect(history.includes(disguisedMarker)).toBeFalse();
-        expect(history.includes(disguised)).toBeFalse();
-        expect(history.includes(truncatedMarker)).toBeFalse();
-        expect(history.includes(truncatedFlagged)).toBeFalse();
         expect(history.includes("@[REDACTED]")).toBeTrue();
-        expect(
-          history.includes(
-            Buffer.from("disguised=[REDACTED]").toString("base64"),
-          ),
-        ).toBeTrue();
-        expect(
-          history.includes(
-            Buffer.from("truncated=[REDACTED]\n\ufffd").toString("base64"),
-          ),
-        ).toBeTrue();
 
-        // Turn 2: re-attach the staged PNG via media:<sha256> ref.
+        // Turn 2: text follow-up in the same session replaying the 4 MiB PDF still works.
+        await api(`${session}/prompt`, {
+          text: `Follow-up check ${truncatedMarker}`,
+        });
+        await api(`experimental/${session}/wait`, {});
+
+        // Turn 3: re-attach the staged PNG via media:<sha256> ref.
         const followUp = await createSession(api);
         await api(`${followUp}/prompt`, {
           text: "Inspect stored image",
@@ -655,8 +623,8 @@ for (const socket of [false, true]) {
         await api(`experimental/${followUp}/wait`, {});
       });
 
-      expect(received).toHaveLength(2);
-      const [first, second] = received;
+      expect(received).toHaveLength(3);
+      const [first, second, third] = received;
       for (const body of received) {
         expect(body.includes(fileMarker)).toBeFalse();
         expect(body.includes(dirMarker)).toBeFalse();
@@ -664,7 +632,7 @@ for (const socket of [false, true]) {
         expect(body.includes(disguisedMarker)).toBeFalse();
         expect(body.includes(truncatedMarker)).toBeFalse();
       }
-      // Deferred @file (line range), @dir, /skill, disguised and truncated text were screened.
+      // Deferred @file (line range), @dir, /skill and disguised text were screened before provider delivery.
       expect(first!.includes("line-two secret=[REDACTED] tail")).toBeTrue();
       expect(first!.includes("line-one benign")).toBeFalse();
       expect(first!.includes("benign-entry.txt")).toBeTrue();
@@ -675,12 +643,14 @@ for (const socket of [false, true]) {
         ),
       ).toBeTrue();
       expect(first!.includes("disguised=[REDACTED]")).toBeTrue();
-      expect(first!.includes("truncated=[REDACTED]")).toBeTrue();
-      expect(first!.includes("clean-truncated-log")).toBeTrue();
-      // Genuine PNG media arrived intact on both turns (inline/file and media: ref).
+      // Genuine PNG and 4 MiB PDF arrived intact, and the follow-up turn succeeded.
       expect(first!.includes("data:image/png;base64,")).toBeTrue();
-      expect(second!.includes("Inspect stored image")).toBeTrue();
-      expect(second!.includes("data:image/png;base64,")).toBeTrue();
+      expect(first!.includes("data:application/pdf;base64,")).toBeTrue();
+      expect(second!.includes("Follow-up check [REDACTED]")).toBeTrue();
+      if (!socket)
+        expect(second!.includes("data:application/pdf;base64,")).toBeTrue();
+      expect(third!.includes("Inspect stored image")).toBeTrue();
+      expect(third!.includes("data:image/png;base64,")).toBeTrue();
     } finally {
       await provider.stop(true);
     }

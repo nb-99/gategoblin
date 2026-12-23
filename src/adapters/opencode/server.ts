@@ -6,12 +6,10 @@ import { createDiagnostics } from "../../diagnostics.ts";
 import { MAX_FIELDS } from "../../protection/screen.ts";
 import { createScanner, DEFAULT_TIMEOUT_MS } from "../scanner/service.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
-import { checkedText, inspectDataAttachment, unstyled } from "./attachment.ts";
+import { decodeInlineText, unstyled } from "./attachment.ts";
 import { registerRequestScreening } from "./requests.ts";
 import { jsonSnapshot } from "./tool-json.ts";
 import { registerToolScreening } from "./tools.ts";
-
-const MAX_ATTACHMENTS = 32;
 
 // Resolve the matched helper from the installation, never from project options.
 const binary = fileURLToPath(
@@ -46,14 +44,9 @@ export async function screenPrompt(
   { prompt, metadata }: Pick<SessionPrompt, "prompt" | "metadata">,
   scanner: Pick<ReturnType<typeof createScanner>, "screenFields">,
 ) {
-  // OpenCode resolves file: URIs, media: refs and skills after this hook.
-  // Admission screens all admission-visible text, inline text data: URLs,
-  // identifiers, URIs and metadata; outgoing screening covers resolved text.
+  // Screen all scannable text available at admission and pass non-scannable
+  // media and deferred references through; outgoing hooks screen resolved text.
   const files = prompt.files ?? [];
-  if (files.length > MAX_ATTACHMENTS)
-    throw new Error(
-      `Reduce the prompt to at most ${MAX_ATTACHMENTS} attachments.`,
-    );
 
   // All fields share one admission budget, including time spent in the queue.
   const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
@@ -99,22 +92,20 @@ export async function screenPrompt(
     if (file.source?.type === "uri") protect(file.source.uri);
     const { uri } = file;
     if (uri.startsWith("data:")) {
-      const attachment = inspectDataAttachment(uri, remaining);
+      const attachment = decodeInlineText(uri, remaining);
       if (attachment.kind === "text") {
-        const { text, plain } = attachment;
+        const { text, mime } = attachment;
+        const plain = unstyled(text);
         if (plain !== text) {
           reserve(plain);
           styled.push({ index: fields.length, plain });
         }
         add(text, (value) => {
-          checkedText(value);
-          file.uri = `data:text/plain;base64,${Buffer.from(value).toString("base64")}`;
+          file.uri = `data:${mime};base64,${Buffer.from(value).toString("base64")}`;
         });
       }
-    } else if (uri.startsWith("file:") || uri.startsWith("media:")) {
-      protect(uri);
     } else {
-      throw new Error("Use a file:, data: or media: attachment URI.");
+      protect(uri);
     }
   }
   for (const agent of prompt.agents ?? []) {

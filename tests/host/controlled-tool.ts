@@ -142,6 +142,17 @@ export default {
                 },
               ],
             };
+          if (text === "Image attachment")
+            return {
+              content: [
+                { type: "text", text: "Image summary" },
+                {
+                  type: "file",
+                  mime: "image/png",
+                  uri: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                },
+              ],
+            };
           if (text === "Too many blocks")
             return {
               content: Array.from({ length: 1024 }, () => ({

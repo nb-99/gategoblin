@@ -293,25 +293,23 @@ On OpenCode 2.6.7, the [installed test](tests/host/installed.test.ts) for
 [#16](https://github.com/nb-99/gategoblin/issues/16) and
 [#69](https://github.com/nb-99/gategoblin/issues/69) checks `session.prompt`
 at the inbox, the loopback provider and in history after restart. GateGoblin
-screens the prompt, attachment names, descriptions, mention text, inline text
-`data:` URLs, `file:` and `media:` URIs, URI sources, agent names, skill IDs
-and plain-JSON prompt metadata.
+screens the prompt, attachment names, descriptions, mention text, inline
+`text/*`, omitted-MIME, structured text (`application/json`, `*+json`,
+`application/xml`, `*+xml`, `application/yaml`, `application/x-yaml`,
+`application/toml`, `application/javascript`) and UTF-8
+`application/octet-stream` (within the 8 MiB text budget) `data:` URLs, URI
+strings, URI sources, agent names, skill IDs and plain-JSON prompt metadata.
 GateGoblin validates all fields before queuing one request. The scanner checks
 each field separately to preserve its detection context and the original
-fields together to detect repeats. If a file contains styling, the scanner
-also checks the fields together with each unstyled body in its original
+fields together to detect repeats. If a file contains ANSI styling (`ESC [`
+followed by digits or semicolons and `m`, including optional `ESC [ K`), the
+scanner also checks the fields together with each unstyled body in its original
 position. The two views never join to each other. All checks run in one
 queue turn and share the five-second attempt limit.
 GateGoblin blocks the submission if a finding crosses a field boundary,
 the combined scan fails to reproduce any individual finding exactly, or a
 finding appears in a non-editable identifier, URI or metadata field.
 
-Submit up to 32 attachments per prompt. Any `data:` URL that OpenCode 2.6.7
-classifies as `text/plain` is screened at admission before storage, even when
-it declares another MIME type such as `image/png` or
-`application/octet-stream`. Inline text must be UTF-8 without binary controls.
-GateGoblin accepts ANSI styling (`ESC [` followed by digits or semicolons and
-`m`), including the optional `ESC [ K` that GNU grep adds after each code.
 GateGoblin preserves files it verifies as clean. It keeps the edited original
 if only the original needs redaction or both edits agree after removing styling.
 If only the unstyled copy needs redaction, it sends that edited copy.
@@ -328,30 +326,22 @@ the verified plain copy when only the formatting is affected. Otherwise it
 replaces just that file body with `[REDACTED]`.
 
 Each extra body counts toward the byte limit before GateGoblin decodes the
-next file. Use percent encoding or canonical base64. All admission fields
-share 15 seconds, 1,024 fields and an 8 MiB limit, including one newline byte
-between decoded fields for the combined scan. Non-text `data:` attachments
-follow OpenCode's 20 MiB attachment limit.
+next file. All admission fields share 15 seconds, 1,024 fields and an 8 MiB
+text limit, including one newline byte between decoded fields for the combined
+scan.
 
-OpenCode detects media from the bytes even when a file declares `text/plain`.
-For declared `text/plain`, GateGoblin rejects invalid UTF-8, NUL bytes, media
-signatures such as `%PDF-` and `GIF89a`, and logs where escape bytes exceed
-30% of the UTF-8 bytes, since OpenCode can classify those logs as binary or
-media. When updating the host, compare its
-[file](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/mime.ts)
-and [media](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/ai/src/utils/media-type.ts)
-checks with the [inline decoder](src/adapters/opencode/attachment.ts).
-
-Per [MADR 0022](docs/adr/0022-prompt-references.md), GateGoblin defers
-materialized `file:` (`@file`, `@dir`), `/skill` and text `media:` contents to
-[outgoing model request screening](#outgoing-model-requests), and allows
-genuine non-text media (`image/*`, `application/pdf`, `audio/*`, `video/*`,
-binary `data:` and `media:` references) unscreened. Materialized reference
-contents and staged media enter local session history before outgoing request
-screening, and secrets inside pixels, PDFs or binary media can reach the
-provider unchecked. The hook still rejects unsupported URI schemes, non-plain
-metadata and flagged identifiers, URIs or metadata. A failed check blocks the
-entire submission.
+Per [MADR 0022](docs/adr/0022-scannable-content.md), GateGoblin does not
+duplicate OpenCode's MIME sniffer or disallow URI schemes. Non-text `data:`
+attachments, binary payloads and non-`data:` URIs (`file:`, `media:`, `https:`,
+etc.) pass through prompt admission untouched (while URI strings themselves are
+still screened). Materialized contents of deferred references (`@file`, `@dir`,
+`/skill`, text `media:`) and any disguised text sent to a model provider are
+screened by [outgoing model request screening](#outgoing-model-requests).
+Materialized reference contents and staged media enter local session history
+before outgoing request screening, and secrets inside pixels, PDFs or binary
+media can reach the provider unchecked. The hook still rejects non-plain
+metadata and flagged identifiers, URIs or metadata. A failed check on scannable
+text blocks the entire submission.
 
 Treat other host versions, later plugin edits, synthetic messages and slash
 commands other than `/skill` attachments as unsupported. In an earlier probe
@@ -360,9 +350,10 @@ stored it unchanged.
 
 ### Tool execution and results
 
-On OpenCode 2.6.7, use direct local tools with JSON arguments, terminal text
-results and no live progress or unscreened permission previews. List
-GateGoblin last in `plugins`. Leave
+On OpenCode 2.6.7, GateGoblin screens both direct and Code Mode local tool calls
+with JSON arguments at `execute.before` and `execute.after` (Code Mode hook
+behavior is verified in unit tests; installed-host tests exercise direct tool
+calls). List GateGoblin last in `plugins`. Leave
 OpenCode's built-in [input repair](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/plugin/tool-input-repair.ts)
 enabled. GateGoblin checks the tool name and [JSON arguments](docs/adr/0017-tool-input.md)
 that reach `execute.before`, including decoded keys and strings. OpenCode can
@@ -377,7 +368,7 @@ can also store the original call, even when execution was blocked. Check
 [outgoing model requests](#outgoing-model-requests) separately.
 
 Malformed or incomplete tool arguments can bypass both hooks. OpenCode's
-[parser error](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/runner/publish-stream-event.ts#L652-L660)
+[parser error](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/runner/publish-stream-event.ts#L667-L676)
 can include up to 2,048 characters of raw input. The installed test confirms
 that a synthetic marker in malformed JSON reaches the client and stored
 history. The outgoing HTTP check redacts the plain marker. GateGoblin
@@ -396,11 +387,14 @@ Use plugins that finish all argument edits before their hooks return. An
 earlier plugin can still change a nested value through a retained reference
 while GateGoblin scans. Listing GateGoblin last cannot prevent that change.
 
-Disable tools that use [`context.tool.call`](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/tool.ts#L387-L408).
+Disable tools that use [`context.tool.call`](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/tool.ts#L387-L408)
+if nested redacted results must never feed later calls.
 OpenCode 2.6.7 does not identify nested calls in the hooks. In a separate
 probe, a parent tool received `[REDACTED]` or a withholding notice as a
 successful `read` result. A copy tool could write that text to a file.
-GateGoblin cannot enforce this restriction, even with Code Mode disabled.
+Code Mode executes nested tool calls through the same mechanism and can also
+publish live progress before `execute.after`. GateGoblin cannot enforce nested
+call isolation from the hooks.
 
 Disable other plugins whose tool hooks can throw or reject with unscreened
 text. If an earlier `execute.before` hook rejects, OpenCode skips the remaining
@@ -415,21 +409,27 @@ seed and path from the screened report. Run it with
 `nix develop --offline -c bun test tests/host/tools.test.ts`.
 
 GateGoblin checks text blocks individually, joined directly and joined with
-newlines. A split marker can become one redacted block. Inconsistent findings,
-file results and failed scans produce a withholding notice. GateGoblin checks
-metadata and structured output in the same batch to catch repeated values.
-It keeps those fields only when the whole batch is clean. Terminal results
+newlines. A split marker can become one redacted block. For `file` blocks,
+GateGoblin screens names, non-`data:` URIs and inline scannable-text `data:`
+bodies, while passing non-text media (`image/*`, `application/pdf`, binary
+payloads) and empty content arrays through untouched. Unknown non-protocol
+content block types, inconsistent findings on scannable text and failed scans
+produce a withholding notice. GateGoblin checks metadata and
+structured output in the same batch to catch repeated values, keeping those
+fields only when the whole batch is clean and dropping oversized or non-plain
+metadata/output instead of withholding already-screened text. Terminal results
 use a checked copy of enumerable string keys, including those on dictionaries
 with no prototype. GateGoblin neither returns nor scans symbol keys or
 non-enumerable properties. If only a private property identifies a visible
 value as a credential, that value can pass through unrecognized.
-Use plain arrays with only indexed entries and `length`. Extra properties,
-even private ones, cause GateGoblin to withhold the result.
+Use plain arrays with only indexed entries and `length`. Extra properties on
+metadata or output cause GateGoblin to drop those fields.
 
 For errors, GateGoblin checks the message and metadata together and returns
-only the screened message.
+only the screened message. If error metadata exceeds the screening budget,
+GateGoblin drops the metadata and still screens the error message.
 For native permission denials and corrections, OpenCode 2.6.7 uses private
-[error classes](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/to-session-error.ts#L106-L117)
+[error classes](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/to-session-error.ts#L90-L91)
 to identify `permission.rejected`. GateGoblin preserves that classification
 on a fresh error without copying the original feedback, rules or resources.
 Recheck denial and correction handling on host upgrades.
@@ -446,11 +446,11 @@ GateGoblin limits each JSON snapshot to 65,536 values, including containers.
 It restores line breaks in the scanner's copy of the serialization. Otherwise
 a multiline configuration file can turn into one long line and time out.
 
-In protected deployments, deny `execute` for Code Mode and disable tools with
-live progress, including `shell`. OpenCode publishes
-[progress](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/runner/publish-stream-event.ts#L585-L596)
-before the result hook and can include it in failed calls. Provider-hosted
-tools, Code Mode, durable calls and later hook edits are unsupported.
+OpenCode publishes
+[progress](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/runner/publish-stream-event.ts#L602-L610)
+before the result hook and can include it in failed calls. Live progress,
+provider-hosted tools, durable calls and later hook edits are outside these
+hooks.
 
 #### Measure tool screening
 
@@ -562,12 +562,15 @@ scanner can still find repeated values across the entire history. A history
 over budget can block every later turn. Start a new session in that case.
 
 Each plugin instance [holds up to 32 requests](docs/adr/0020-request-preparation.md)
-sharing 32 MiB of raw HTTP and WebSocket input, including incomplete reads.
+sharing 128 MiB of raw HTTP and WebSocket input (up to 32 MiB per request,
+updated for media payloads in [MADR 0022](docs/adr/0022-scannable-content.md)),
+including incomplete reads.
 It screens one complete model request at a time, in order of readiness,
 through any redaction and verification. A small model request can wait
 behind a large one. Other scans can enter the scanner
-between requests. The scanner's separate 8 MiB limit counts the serialized
-request once alongside all decoded views. The plugin
+between requests. The scanner's separate 8 MiB text limit counts the serialized
+request (excluding skipped base64 media payloads) once alongside all decoded
+text views. The plugin
 sends the joined text and field lengths in one frame. Install the plugin and
 helper together. A helper with the old protocol fails readiness.
 
@@ -579,12 +582,11 @@ checks the rewritten wire and repeats the complete joined scan. A replacement
 helper or a new provider attempt starts with full checks.
 
 Treat other providers, URLs, headers, later edits and unverified
-[auxiliary calls](#auxiliary-model-calls) as unsupported. Non-text media
-attachments pass through [unscreened](docs/adr/0022-prompt-references.md).
-Because outgoing screening counts both the wire JSON body and decoded strings
-against the 8 MiB request scan budget, cumulative non-resized media above
-roughly 3 MiB raw in active session history is withheld on outgoing requests,
-including later turns that replay that history.
+[auxiliary calls](#auxiliary-model-calls) as outside these hooks. Non-text
+base64 media payloads (`image/*`, `audio/*`, `video/*`, `application/pdf`) pass
+through [unscreened](docs/adr/0022-scannable-content.md) and do not count
+against the 8 MiB text scan budget, so large images and PDFs remain usable
+across multi-turn sessions.
 
 In a separate installed probe, a refused WebSocket handshake led to one HTTP
 `/v1/responses` request that sent the redacted marker and benign control.

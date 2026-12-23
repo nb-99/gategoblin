@@ -72,7 +72,7 @@ export function project(
               modelID: socket ? "gpt-5.2" : "chat",
               capabilities: {
                 tools: true,
-                input: ["text", "image"],
+                input: ["text", "image", "pdf"],
                 output: ["text"],
               },
               limit: { context: 64000, output: 1024 },
