@@ -31,6 +31,9 @@ through verification. Take the slot in order of complete input and keep it
 through the initial scan, any rewrite and verification. Preserve the
 original deadline and remove cancelled waiters. Keep the scanner's own byte
 and count limits on expanded inputs.
+[MADR 0022](0022-scannable-content.md) raises the raw request and queue bounds
+to 32 MiB per request and 128 MiB across up to 32 queued requests for base64
+media payloads while keeping the 8 MiB scanner text budget.
 
 ## Consequences
 

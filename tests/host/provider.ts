@@ -51,6 +51,32 @@ export function stream(deltas: object[], finish = "stop") {
   );
 }
 
+export const PNG_1X1_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+export function responseEvents(text: string, n: number) {
+  const response = { id: `resp_${n}` };
+  const item = {
+    id: `msg_${n}`,
+    type: "message",
+    role: "assistant",
+    phase: "final_answer",
+  };
+  const ref = { output_index: 0, item_id: item.id };
+  return [
+    { type: "response.created", response },
+    { type: "response.output_item.added", output_index: 0, item },
+    { type: "response.output_text.delta", ...ref, delta: text },
+    { type: "response.output_text.done", ...ref, text },
+    {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: { ...item, content: [{ type: "output_text", text }] },
+    },
+    { type: "response.completed", response },
+  ];
+}
+
 export function containsText(content: unknown, expected: string) {
   if (typeof content === "string") return content.includes(expected);
   return (

@@ -70,7 +70,11 @@ export function project(
           models: {
             chat: {
               modelID: socket ? "gpt-5.2" : "chat",
-              capabilities: { tools: true, input: ["text"], output: ["text"] },
+              capabilities: {
+                tools: true,
+                input: ["text", "image", "pdf"],
+                output: ["text"],
+              },
               limit: { context: 64000, output: 1024 },
             },
           },
@@ -146,15 +150,13 @@ export async function createSession(
   return `session/${created.data.id}`;
 }
 
+export const OPENCODE_VERSION = "2.6.7";
+
 export async function withServer<T>(
   options: ReturnType<typeof project>,
   run: (api: Api, pid: number, events: () => Promise<Response>) => Promise<T>,
-  version: "2.5.0" | "2.6.4" = "2.5.0",
 ) {
-  const host =
-    version === "2.5.0"
-      ? process.env.OPENCODE_TEST_HOST
-      : process.env.OPENCODE_TEST_HOST_26;
+  const host = process.env.OPENCODE_TEST_HOST;
   if (!host) throw new Error("Run the host tests in nix develop");
   const password = crypto.randomUUID();
   const child = Bun.spawn(
@@ -210,8 +212,8 @@ export async function withServer<T>(
       return undefined;
     };
     const info = await api("info");
-    if (!record(info) || info.version !== version)
-      throw new Error(`Expected OpenCode ${version}`);
+    if (!record(info) || info.version !== OPENCODE_VERSION)
+      throw new Error(`Expected OpenCode ${OPENCODE_VERSION}`);
     if (
       info.pid !== child.pid ||
       !record(info.paths) ||

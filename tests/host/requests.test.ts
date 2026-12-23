@@ -231,7 +231,6 @@ async function exercise(socket: boolean, order?: "first" | "last") {
   const root = realpathSync(temp.path);
   const plugin = await install(root);
   const other = injection(root, !!order);
-  const version = order ? "2.6.4" : "2.5.0";
   const remote = provider();
   const sent = socket ? remote.frames : remote.http;
   const unexpected = socket ? remote.http : remote.frames;
@@ -242,21 +241,17 @@ async function exercise(socket: boolean, order?: "first" | "last") {
       "sample",
       ...(order === "first" ? [plugin, other] : [other, plugin]),
     );
-    const session = await withServer(
-      options,
-      async (api, _, events) => {
-        const session = await createSession(api);
-        const response = await events();
-        await api(`${session}/prompt`, { text: "first question" });
-        await api(`experimental/${session}/wait`, {});
-        expect(sent.length).toBe(1);
-        expect((await displayed(response)) === parts.join("")).toBeTrue();
-        await api(`${session}/prompt`, { text: "second question" });
-        await api(`experimental/${session}/wait`, {});
-        return session;
-      },
-      version,
-    );
+    const session = await withServer(options, async (api, _, events) => {
+      const session = await createSession(api);
+      const response = await events();
+      await api(`${session}/prompt`, { text: "first question" });
+      await api(`experimental/${session}/wait`, {});
+      expect(sent.length).toBe(1);
+      expect((await displayed(response)) === parts.join("")).toBeTrue();
+      await api(`${session}/prompt`, { text: "second question" });
+      await api(`experimental/${session}/wait`, {});
+      return session;
+    });
     expect(unexpected.length).toBe(0);
     expect(sent.length).toBe(3);
     expect(remote.authenticated()).toBeTrue();
@@ -283,34 +278,30 @@ async function exercise(socket: boolean, order?: "first" | "last") {
       else if (i > 0) expect(body.includes(replay)).toBeTrue();
     }
     const attempts = failRequest(root, plugin);
-    await withServer(
-      options,
-      async (api) => {
-        const history = JSON.stringify(await api(`${session}/message`));
-        expect(history.includes(parts.join(""))).toBeTrue();
-        expect(history.includes(lateMarker)).toBe(!!order);
-        const fresh = await createSession(api);
-        await api(`${fresh}/prompt`, { text: "outage" });
-        await api(`experimental/${fresh}/wait`, {});
-        expect(readFileSync(attempts, "utf8")).toBe("xx");
-        expect(sent.length).toBe(3);
-        expect(unexpected.length).toBe(0);
-        const failed = JSON.stringify(await api(`${fresh}/message`));
-        expect(failed.includes('"outcome":"failed"')).toBeTrue();
-        if (!order) expect(failed.includes(lateMarker)).toBeFalse();
-        await api(`${fresh}/prompt`, { text: "recovered" });
-        await api(`experimental/${fresh}/wait`, {});
-        expect(sent.length).toBe(4);
-        expect(
-          sent[3]!.includes("recovered") &&
-            sent[3]!.includes("late [REDACTED]; control") &&
-            !sent[3]!.includes(lateMarker),
-        ).toBeTrue();
-        expect(unexpected.length).toBe(0);
-        expect(remote.authenticated()).toBeTrue();
-      },
-      version,
-    );
+    await withServer(options, async (api) => {
+      const history = JSON.stringify(await api(`${session}/message`));
+      expect(history.includes(parts.join(""))).toBeTrue();
+      expect(history.includes(lateMarker)).toBe(!!order);
+      const fresh = await createSession(api);
+      await api(`${fresh}/prompt`, { text: "outage" });
+      await api(`experimental/${fresh}/wait`, {});
+      expect(readFileSync(attempts, "utf8")).toBe("xx");
+      expect(sent.length).toBe(3);
+      expect(unexpected.length).toBe(0);
+      const failed = JSON.stringify(await api(`${fresh}/message`));
+      expect(failed.includes('"outcome":"failed"')).toBeTrue();
+      if (!order) expect(failed.includes(lateMarker)).toBeFalse();
+      await api(`${fresh}/prompt`, { text: "recovered" });
+      await api(`experimental/${fresh}/wait`, {});
+      expect(sent.length).toBe(4);
+      expect(
+        sent[3]!.includes("recovered") &&
+          sent[3]!.includes("late [REDACTED]; control") &&
+          !sent[3]!.includes(lateMarker),
+      ).toBeTrue();
+      expect(unexpected.length).toBe(0);
+      expect(remote.authenticated()).toBeTrue();
+    });
   } finally {
     await remote.stop();
   }
@@ -463,11 +454,10 @@ for (const socket of [false, true]) {
     () => exercise(socket),
     60000,
   );
-  if (process.env.OPENCODE_TEST_HOST_26)
-    for (const order of ["first", "last"] as const)
-      test(
-        `${transport} screens experimental.step with GateGoblin ${order}`,
-        () => exercise(socket, order),
-        60000,
-      );
+  for (const order of ["first", "last"] as const)
+    test(
+      `${transport} screens experimental.step with GateGoblin ${order}`,
+      () => exercise(socket, order),
+      60000,
+    );
 }

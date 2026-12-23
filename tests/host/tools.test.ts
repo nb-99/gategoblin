@@ -269,6 +269,20 @@ async function verifyTools(
             index++;
             continue;
           }
+          if (sample.recordId === "file") {
+            // OpenAI Chat does not support text/plain file attachments in tool
+            // results, so OpenCode fails before sending a second request, while
+            // the redacted data: URI is preserved in local session history.
+            const history = JSON.stringify(await api(`${session}/message`));
+            expect(history.includes(auth)).toBeFalse();
+            expect(
+              history.includes(
+                `data:text/plain;base64,${Buffer.from("[REDACTED]").toString("base64")}`,
+              ),
+            ).toBeTrue();
+            index++;
+            continue;
+          }
           expect(requests.length).toBe(2);
           if (sample.reply) {
             expect(deltas.join("").includes(sample.reply.join(""))).toBeTrue();
@@ -296,6 +310,10 @@ async function verifyTools(
           expect(
             result.content.includes(sample.provider ?? expected),
           ).toBeTrue();
+          if (sample.recordId === "image")
+            expect(
+              JSON.stringify(next).includes("data:image/png;base64,"),
+            ).toBeTrue();
           if (sample.recordId === "property")
             await verifyReplay(result.content, sample.text, auth);
           if (fault)
@@ -499,8 +517,13 @@ test("installed tool screening protects execution, client events, history and re
     {
       recordId: "file",
       response: "Attachment",
-      text: withheld,
-      absent: "Attachment summary",
+      text: "Attachment summary",
+      absent: auth,
+    },
+    {
+      recordId: "image",
+      response: "Image attachment",
+      text: "Image summary",
     },
     {
       recordId: "many",
@@ -601,7 +624,7 @@ test("parser and earlier hook errors bypass screening, but an earlier accessor i
         error: true,
         text: `The tool input could not be parsed as JSON, so the call was not executed. Reissue the call with valid JSON arguments.\n\nInput excerpt (first ${truncated.length} of ${truncated.length} characters):\n${truncated}`,
       },
-      // OpenCode 2.5.0 skips GateGoblin entirely on an earlier rejection.
+      // OpenCode 2.6.7 skips GateGoblin entirely on an earlier rejection.
       {
         recordId: "early",
         blocked: true,

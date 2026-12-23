@@ -2,22 +2,30 @@
 
 **Hoards secrets. Checks permissions. Has opinions.**
 
-GateGoblin is an experimental OpenCode server plugin. The development build
-screens prompts and [inline text attachments](CONTRIBUTING.md#prompt-admission)
-submitted through `session.prompt`. It blocks other attachments there.
-It also checks [direct local tool calls](CONTRIBUTING.md#tool-execution-and-results)
-at `execute.before` and screens terminal text results and errors that reach
-`execute.after`. OpenCode owns argument repair and validation. Values created
-after the first hook are outside the input check. Malformed or incomplete
-tool arguments can appear in parser errors that bypass both hooks.
+GateGoblin is an experimental OpenCode server plugin tested on OpenCode 2.6.7.
+Per [MADR 0022](docs/adr/0022-scannable-content.md), GateGoblin screens all
+scannable text that reaches its hooks without disabling normal OpenCode features
+or rejecting non-scannable content. At
+[prompt admission](CONTRIBUTING.md#prompt-admission) (`session.prompt`), it
+screens prompts, inline text `data:` attachments, identifiers, mentions, URIs
+and metadata, while passing non-text media (images, PDFs, audio, video, binary
+payloads) and deferred references (`@file`, `@dir`, `/skill`, `media:`) through
+for outgoing request screening. It screens both direct and Code Mode
+[tool calls](CONTRIBUTING.md#tool-execution-and-results) at `execute.before` and
+screens text blocks, inline text files and errors at `execute.after`, passing
+non-text file blocks and empty results through untouched. OpenCode owns argument
+repair and validation. Values created after the first hook are outside the input
+check. Malformed or incomplete tool arguments can appear in parser errors that
+bypass both hooks.
 
 GateGoblin also screens [outgoing model requests](CONTRIBUTING.md#outgoing-model-requests)
 on two tested text routes, including retries and [session calls for titles,
-compaction and generation](CONTRIBUTING.md#auxiliary-model-calls). Stateless
-`ctx.experimental.generate.text` skips these checks. Outgoing screening cannot
-remove content already displayed or stored. Slash commands such as `/goal`,
-Code Mode, live tool progress, permission previews and errors from earlier
-hooks remain unsupported.
+compaction and generation](CONTRIBUTING.md#auxiliary-model-calls), while skipping
+base64 binary media payloads so large images and PDFs pass through without
+exhausting the text scan budget. Stateless `ctx.experimental.generate.text`
+skips these checks. Outgoing screening cannot remove content already displayed
+or stored. Slash commands such as `/goal`, live tool progress, permission
+previews and errors from earlier hooks remain outside these hooks.
 There is no release yet.
 
 ## Two planned jobs for one goblin

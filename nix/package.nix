@@ -42,7 +42,7 @@ stdenvNoCC.mkDerivation (final: {
     inherit (final) pname version;
     src = manifest;
     fetcherVersion = 5;
-    hash = "sha256-UMsL7lJVQNdnuWcm3tWhL8ronDomTcVBXVAVVXzfgnE=";
+    hash = "sha256-GRxB7uFfrbopY7ZHNHISwshJuuxlvSz5ls8Vw6Q5rM0=";
   };
 
   nativeBuildInputs = [

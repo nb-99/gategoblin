@@ -30,7 +30,9 @@ and the exact text of generated examples.
 Do not scan ordinary assistant text for display or storage. Apply these checks
 regardless of where the content originated:
 
-- Screen user prompts and attachments at admission before storage or reuse.
+- Screen user prompts and scannable inline text attachments at admission before
+  storage or reuse, refined by [MADR 0022](0022-scannable-content.md) for
+  deferred references and non-scannable content.
 - Screen [tool arguments](0017-tool-input.md) before execution, including calls
   generated alongside assistant text. Screen tool results and errors before
   display, storage or reuse. Withhold unchecked fragments until screening can

@@ -28,3 +28,4 @@ and [template](../../.agents/skills/gategoblin-madr/template.md).
 | [0019](0019-request-context.md)     | accepted   | Which JSON views supply request context?       |
 | [0020](0020-request-preparation.md) | accepted   | When can a model request expand into views?    |
 | [0021](0021-detection.md)           | accepted   | Who decides what counts as a secret?           |
+| [0022](0022-scannable-content.md)   | accepted   | How do we handle non-scannable content?        |

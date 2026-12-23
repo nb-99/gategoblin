@@ -31,12 +31,13 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           betterleaks = pkgs.callPackage ./nix/betterleaks.nix { };
+          opencode = pkgs.callPackage ./nix/opencode.nix { };
           helper = pkgs.callPackage ./nix/scanner-helper.nix { };
           tools = {
             # Git hooks check LEFTHOOK_BIN before the launcher in lefthook.yml.
             # Run the pinned binary directly to avoid entering this shell twice.
             LEFTHOOK_BIN = "${pkgs.lefthook}/bin/lefthook";
-            OPENCODE_TEST_HOST = "${pkgs.opencode}/bin/opencode";
+            OPENCODE_TEST_HOST = "${opencode}/bin/opencode";
             GATEGOBLIN_TEST_SCANNER = "${helper}/bin/gategoblin-scanner";
             TEST_BETTERLEAKS = "${betterleaks}/bin/betterleaks";
             TEST_GITLEAKS = "${pkgs.gitleaks}/bin/gitleaks";

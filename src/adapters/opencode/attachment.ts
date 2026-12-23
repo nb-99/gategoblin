@@ -1,104 +1,112 @@
 import { isUtf8 } from "node:buffer";
 
-// Match OpenCode 2.5.0's data URL decoding for the supported text subset.
-// A file or media reference would be read only after admission screening.
-const header = /^data:text\/plain(?:;charset=utf-8)?(;base64)?,/i;
-
-// OpenCode 2.5.0 sniffs bytes even for declared text/plain. After rejecting
-// invalid UTF-8 and binary controls, these signatures can still select media
-// in core/src/mime.ts and ai/src/utils/media-type.ts. Offsets count bytes.
-function hasMediaSignature(text: string) {
-  const prefix = Buffer.from(text.slice(0, 12)).toString("latin1", 0, 12);
-  return (
-    /^(?:%PDF-|GIF8[79]a|fLaC)/.test(prefix) ||
-    (prefix.length === 12 && prefix.startsWith("ftyp", 4)) ||
-    /^RIFF.{4}(?:WEBP|WAVE|AVI )/s.test(prefix) ||
-    /^FORM.{4}(?:AIFF|AIFC)/s.test(prefix)
-  );
-}
-
 // GNU grep appends erase-to-end-of-line (ESC[K) to its style changes.
 // Strip that pair for scanning without interpreting other terminal commands.
 export function unstyled(text: string) {
   return text.replace(/\x1b\[[\d;]*m(?:\x1b\[K)?/g, "");
 }
 
-export function checkedText(text: string) {
-  const plain = unstyled(text);
-  if (
-    /[\x00-\x08\x0e-\x1f]/.test(plain) ||
-    hasMediaSignature(text) ||
-    (plain !== text && hasMediaSignature(plain))
-  )
-    throw new Error(
-      "Remove media and unsupported terminal controls from inline text.",
-    );
-  // ESC is the only remaining control counted by OpenCode's isText.
-  // Above 30% it can classify even a valid UTF-8 log as binary or PDF.
-  if (plain !== text) {
-    const limit = Buffer.byteLength(text) * 0.3;
-    let count = 0;
-    for (
-      let i = text.indexOf("\x1b");
-      i !== -1;
-      i = text.indexOf("\x1b", i + 1)
-    )
-      if (++count > limit)
-        throw new Error("Remove excessive styling from the inline text.");
-  }
-  return { text, plain };
+function hexDigit(code: number) {
+  if (code >= 0x30 && code <= 0x39) return code - 0x30;
+  if (code >= 0x41 && code <= 0x46) return code - 0x37;
+  if (code >= 0x61 && code <= 0x66) return code - 0x57;
+  return -1;
 }
 
-export function inlineText(uri: string, remaining: number) {
-  const match = header.exec(uri);
-  if (!match || !uri.startsWith("data:"))
-    throw new Error(
-      "Use an inline data:text/plain URL instead of a file path, stored media or another media type.",
-    );
+const SCANNABLE_MIME =
+  /^(?:text\/|application\/(?:json|xml|yaml|x-yaml|toml|javascript|[a-z0-9.+-]+\+(?:json|xml))$)/;
 
-  const start = match[0].length;
-  const base64 = Boolean(match[1]);
-  const firstEscape = base64 ? -1 : uri.indexOf("%", start);
-  const limit = base64
-    ? 4 * Math.ceil(remaining / 3)
-    : firstEscape < 0
-      ? remaining
-      : remaining * 3;
-  if (uri.length - start > limit)
-    throw new Error("Reduce the prompt and its attachments to 8 MiB.");
+export type InlineAttachment =
+  { kind: "text"; text: string; mime: string } | { kind: "passthrough" };
 
-  const payload = uri.slice(start);
-  if (!base64) {
-    // Each valid %XX encodes one byte. Bound allocation before decoding
-    // mixed raw and escaped Unicode, including mostly unescaped input.
-    let bytes = Buffer.byteLength(payload);
-    for (
-      let i = firstEscape;
-      i >= 0 && bytes > remaining;
-      i = uri.indexOf("%", i + 3)
-    )
-      bytes -= 2;
-    if (bytes > remaining)
-      throw new Error("Reduce the prompt and its attachments to 8 MiB.");
-  }
+// Decode inline UTF-8 text data: URLs within the shared text budget.
+// Non-text media, binary payloads and non-data URIs pass through untouched.
+export function decodeInlineText(
+  uri: string,
+  maxBytes: number,
+  fallbackMime?: string,
+): InlineAttachment {
+  if (!uri.startsWith("data:")) return { kind: "passthrough" };
+  const comma = uri.indexOf(",");
+  if (comma === -1) return { kind: "passthrough" };
+
+  const parts = uri.slice(5, comma).split(";");
+  const declared = parts[0]!.trim().toLowerCase();
+  const fallback = fallbackMime?.split(";")[0]!.trim().toLowerCase();
+  const mime = declared || fallback || "text/plain";
+  const octetStream = mime === "application/octet-stream";
+  if (!octetStream && !SCANNABLE_MIME.test(mime))
+    return { kind: "passthrough" };
+
+  const base64 = parts.some((part) => part.trim().toLowerCase() === "base64");
+  const payload = uri.slice(comma + 1);
   let text: string;
-  try {
-    if (base64) {
-      const bytes = Buffer.from(payload, "base64");
-      if (
-        bytes.length > remaining ||
-        bytes.toString("base64") !== payload ||
-        !isUtf8(bytes)
-      )
-        throw new Error();
-      text = bytes.toString("utf8");
-    } else {
-      text = firstEscape < 0 ? payload : decodeURIComponent(payload);
-      if (!text.isWellFormed()) throw new Error();
+  if (base64) {
+    if (payload.length > 4 * Math.ceil(maxBytes / 3)) {
+      if (octetStream) return { kind: "passthrough" };
+      throw new Error("Reduce scannable inline text to 8 MiB.");
     }
-  } catch {
-    // Never echo an untrusted URI or a decoder error to the host.
-    throw new Error("Use percent-encoded or base64 UTF-8 text.");
+    const bytes = Buffer.from(payload, "base64");
+    if (bytes.length > maxBytes) {
+      if (octetStream) return { kind: "passthrough" };
+      throw new Error("Reduce scannable inline text to 8 MiB.");
+    }
+    if (bytes.includes(0) || !isUtf8(bytes)) return { kind: "passthrough" };
+    text = bytes.toString("utf8");
+  } else {
+    const firstEscape = payload.indexOf("%");
+    if (firstEscape < 0) {
+      if (Buffer.byteLength(payload) > maxBytes) {
+        if (octetStream) return { kind: "passthrough" };
+        throw new Error("Reduce scannable inline text to 8 MiB.");
+      }
+      if (!payload.isWellFormed() || payload.includes("\0"))
+        return { kind: "passthrough" };
+      text = payload;
+    } else {
+      if (payload.length > maxBytes * 3) {
+        if (octetStream) return { kind: "passthrough" };
+        throw new Error("Reduce scannable inline text to 8 MiB.");
+      }
+      let bytes = Buffer.byteLength(payload);
+      for (
+        let i = firstEscape;
+        bytes > maxBytes && i >= 0;
+        i = payload.indexOf("%", i + 3)
+      )
+        bytes -= 2;
+      if (bytes > maxBytes) {
+        if (octetStream) return { kind: "passthrough" };
+        throw new Error("Reduce scannable inline text to 8 MiB.");
+      }
+      if (!payload.isWellFormed()) return { kind: "passthrough" };
+      // WHATWG percent-decoding: decode valid %XX pairs into bytes and leave
+      // stray '%' characters literal so readable text like "100%" is screened
+      // while non-UTF-8 byte escapes like "%FF" still pass through as binary.
+      const raw = Buffer.from(payload, "utf8");
+      let out = 0;
+      for (let i = 0; i < raw.length; i++) {
+        if (raw[i] === 0x25 && i + 2 < raw.length) {
+          const hi = hexDigit(raw[i + 1]!);
+          const lo = hexDigit(raw[i + 2]!);
+          if (hi >= 0 && lo >= 0) {
+            raw[out++] = (hi << 4) | lo;
+            i += 2;
+            continue;
+          }
+        }
+        raw[out++] = raw[i]!;
+      }
+      const decoded = raw.subarray(0, out);
+      if (decoded.length > maxBytes) {
+        if (octetStream) return { kind: "passthrough" };
+        throw new Error("Reduce scannable inline text to 8 MiB.");
+      }
+      if (decoded.includes(0) || !isUtf8(decoded))
+        return { kind: "passthrough" };
+      text = decoded.toString("utf8");
+    }
   }
-  return checkedText(text);
+
+  return { kind: "text", text, mime };
 }

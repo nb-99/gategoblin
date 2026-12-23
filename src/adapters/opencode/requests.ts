@@ -10,6 +10,12 @@ type Scanner = Pick<
 >;
 const refusal =
   "GateGoblin could not verify the model request. Check the scanner and reduce the request.";
+const MAX_REQUEST_BYTES = 32 * 1024 * 1024;
+const MAX_QUEUE_BYTES = 128 * 1024 * 1024;
+const NON_TEXT_DATA_URL =
+  /^data:(?:(?:image|audio|video)\/[a-z0-9.+-]+|application\/pdf);base64,/i;
+const NON_TEXT_MIME = /^(?:image\/|audio\/|video\/|application\/pdf(?:$|;))/i;
+const NON_BASE64 = /[^A-Za-z0-9+/=]/;
 
 // Read the actual body, not a declared Content-Length. A preceding plugin can
 // supply a stream. Reject malformed UTF-8 rather than scanning replacement text.
@@ -209,29 +215,118 @@ function memberCount(json: string) {
 // Tool-call history can contain a JSON string inside another JSON string.
 // Keep the wire representation and its decoded views in the same scan so
 // contextual hits also cover copies elsewhere in the request.
+// Skip non-text base64 media payloads so large images, PDFs and audio pass
+// through untouched without consuming the 8 MiB text screening budget.
 function prepare(scanner: Scanner, wire: string) {
-  if (wire.length > MAX_INPUT_BYTES) throw new Error(refusal);
-  let budget = MAX_INPUT_BYTES - Buffer.byteLength(wire);
-  if (budget < 0) throw new Error(refusal);
+  if (wire.length > MAX_REQUEST_BYTES) throw new Error(refusal);
+  let budget = MAX_INPUT_BYTES;
   const strings = new Set<string>();
   const encoded = new Map<string, { doc: unknown; canonical: boolean }>();
   const numbers = new Set<number>();
+  const skippedMedia = new WeakMap<object, Set<string>>();
+  const imageUrlParents = new WeakSet<object>();
+  const fileParents = new WeakSet<object>();
+  const sourceParents = new WeakSet<object>();
+  const inlineDataParents = new WeakSet<object>();
+  const audioParents = new WeakSet<object>();
+  let hasSkippedMedia = false;
   let values = MAX_JSON_VALUES;
+
+  function markSkipped(parent: object, key: string) {
+    let keys = skippedMedia.get(parent);
+    if (!keys) {
+      keys = new Set();
+      skippedMedia.set(parent, keys);
+    }
+    keys.add(key);
+    hasSkippedMedia = true;
+  }
+
+  function isMediaPayload(
+    parent: Record<string, unknown>,
+    key: string,
+    item: string,
+  ) {
+    if (
+      (key === "url" && imageUrlParents.has(parent)) ||
+      (key === "image_url" && parent.type === "input_image") ||
+      (key === "file_data" &&
+        (fileParents.has(parent) || parent.type === "input_file")) ||
+      (key === "uri" && parent.type === "file")
+    ) {
+      if (!NON_TEXT_DATA_URL.test(item)) return false;
+      const comma = item.indexOf(",");
+      return comma !== -1 && !NON_BASE64.test(item.slice(comma + 1));
+    }
+    if (key !== "data") return false;
+    const isMediaParent =
+      (sourceParents.has(parent) &&
+        parent.type === "base64" &&
+        typeof parent.media_type === "string" &&
+        NON_TEXT_MIME.test(parent.media_type)) ||
+      (inlineDataParents.has(parent) &&
+        ((typeof parent.mimeType === "string" &&
+          NON_TEXT_MIME.test(parent.mimeType)) ||
+          (typeof parent.mime_type === "string" &&
+            NON_TEXT_MIME.test(parent.mime_type)))) ||
+      (audioParents.has(parent) && typeof parent.format === "string");
+    return isMediaParent && !NON_BASE64.test(item);
+  }
 
   // Only JSON.parse results enter this walk. Unlike tool inputs they cannot
   // supply getters, custom iterators or proxies, and need no defensive copy.
-  function inspect(item: unknown) {
+  function inspect(
+    item: unknown,
+    allowMedia = false,
+    parent?: Record<string, unknown>,
+    key?: string,
+  ) {
     if (--values < 0) throw new Error(refusal);
     if (typeof item === "number") {
       if (!Number.isFinite(item)) throw new Error(refusal);
       numbers.add(item);
-    } else if (typeof item === "string") decode(item);
-    else if (Array.isArray(item)) {
-      for (const child of item as unknown[]) inspect(child);
+    } else if (typeof item === "string") {
+      if (
+        allowMedia &&
+        parent &&
+        key !== undefined &&
+        isMediaPayload(parent, key, item)
+      ) {
+        markSkipped(parent, key);
+        return;
+      }
+      decode(item);
+    } else if (Array.isArray(item)) {
+      for (const child of item as unknown[]) inspect(child, allowMedia);
     } else if (isRecord(item)) {
-      for (const key of Object.keys(item)) {
-        decode(key);
-        inspect(item[key]);
+      for (const childKey of Object.keys(item)) {
+        const child = item[childKey];
+        // Only enter media-skip mode under top-level message arrays
+        // (Chat/Anthropic messages, Responses input array, Gemini contents),
+        // and turn it off for metadata, tool inputs and Gemini call/response
+        // payloads inside them.
+        const childAllowsMedia =
+          item === value
+            ? (childKey === "messages" ||
+                childKey === "input" ||
+                childKey === "contents") &&
+              Array.isArray(child)
+            : allowMedia &&
+              childKey !== "metadata" &&
+              childKey !== "functionCall" &&
+              childKey !== "functionResponse" &&
+              childKey !== "args" &&
+              !(childKey === "input" && isRecord(child));
+        if (childAllowsMedia && isRecord(child)) {
+          if (childKey === "image_url") imageUrlParents.add(child);
+          else if (childKey === "file") fileParents.add(child);
+          else if (childKey === "source") sourceParents.add(child);
+          else if (childKey === "inlineData" || childKey === "inline_data")
+            inlineDataParents.add(child);
+          else if (childKey === "input_audio") audioParents.add(child);
+        }
+        decode(childKey);
+        inspect(child, childAllowsMedia, item, childKey);
       }
     }
   }
@@ -275,24 +370,33 @@ function prepare(scanner: Scanner, wire: string) {
   // (such as duplicate keys) before relying on the decoded representation.
   if (!isRecord(value) || JSON.stringify(value) !== wire)
     throw new Error(refusal);
-  inspect(value);
+  inspect(value, true);
   const { runs, groups, joined } = providerText(value);
   for (const text of joined) inspect(text);
   // Keep contextual repeats in numeric literals visible even after their
   // assignment is removed. Never replace a JSON number with a string.
   const numeric = [...numbers].join("\n");
   if (numeric) inspect(numeric);
+  const scanWire = hasSkippedMedia
+    ? JSON.stringify(value, function (this: object, key, item: unknown) {
+        return skippedMedia.get(this)?.has(key) ? "" : item;
+      })
+    : wire;
+  budget -= Buffer.byteLength(scanWire);
+  if (budget < 0) throw new Error(refusal);
   const originalFields = [...strings];
   // A literal surrogate escape in sample code need not represent a Unicode
   // scalar. Normalize only scanner fields, never the original wire text.
   const fields = originalFields.map((field) => field.toWellFormed());
-  fields.push(wire);
+  fields.push(scanWire);
   return {
     value,
     encoded,
     groups,
     runs,
     numeric,
+    skippedMedia,
+    hasSkippedMedia,
     fields,
     originalFields,
   };
@@ -401,9 +505,10 @@ async function rewrite(
       if (isRecord(fn.parameters)) schemas.add(fn.parameters);
     }
   }
-  const screened = JSON.stringify(
-    value,
-    function (this: object, key, item: unknown) {
+  const rewriteWith = (blankMedia: boolean) =>
+    JSON.stringify(value, function (this: object, key, item: unknown) {
+      if (request.skippedMedia.get(this)?.has(key))
+        return blankMedia ? "" : item;
       if (item && typeof item === "object") {
         if (
           examples.has(this) ||
@@ -413,16 +518,19 @@ async function rewrite(
         else if (schemas.has(this)) schemas.add(item);
       }
       return replace(key, item, this !== value.metadata && !examples.has(this));
-    },
-  );
+    });
+  const screened = rewriteWith(false);
+  const screenedScanWire = request.hasSkippedMedia
+    ? rewriteWith(true)
+    : screened;
   if (
     screened === wire ||
     // JSON escapes can recreate a literal repeat on the wire after editing
     // the assignment that made it detectable in the first scan.
-    !result.excludesFindings?.(screened)
+    !result.excludesFindings?.(screenedScanWire)
   )
     throw new Error(refusal);
-  return { screened, proof: result.proof };
+  return { screened, scanWire: screenedScanWire, proof: result.proof };
 }
 
 async function screenRequest(
@@ -431,12 +539,13 @@ async function screenRequest(
   deadline: number,
   signal?: AbortSignal,
 ) {
-  // Release the original parse tree before building the verification views.
+  // Release the original parse tree and wire string before building verification views.
   const edit = await rewrite(scanner, wire, deadline, signal);
   if (!edit) return wire;
-  const { screened, proof } = edit;
+  wire = "";
+  const { screened, scanWire, proof } = edit;
   const checked = await scanner.screenRequestFields(
-    prepare(scanner, screened).fields,
+    prepare(scanner, scanWire).fields,
     {
       ...(signal && { signal }),
       ...(proof && { verify: proof }),
@@ -464,7 +573,7 @@ function requestQueue(scanner: Scanner) {
     count++;
     let held = 0;
     function reserve(size: number) {
-      if (held + size > MAX_INPUT_BYTES || bytes + size > 32 * 1024 * 1024)
+      if (held + size > MAX_REQUEST_BYTES || bytes + size > MAX_QUEUE_BYTES)
         throw new Error(refusal);
       held += size;
       bytes += size;
@@ -492,7 +601,9 @@ function requestQueue(scanner: Scanner) {
       }
       signal?.throwIfAborted();
       if (performance.now() >= deadline) throw new Error(refusal);
-      const screened = await screenRequest(scanner, wire, deadline, signal);
+      const body = wire;
+      wire = "";
+      const screened = await screenRequest(scanner, body, deadline, signal);
       if (performance.now() >= deadline) throw new Error(refusal);
       return screened;
     } finally {

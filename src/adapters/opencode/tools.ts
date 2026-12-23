@@ -5,12 +5,21 @@ import { MAX_FIELDS } from "../../protection/screen.ts";
 import type { FieldDecision } from "../scanner/findings.ts";
 import { type createScanner, DEFAULT_TIMEOUT_MS } from "../scanner/service.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
+import { decodeInlineText } from "./attachment.ts";
 import { jsonSnapshot, MAX_JSON_VALUES } from "./tool-json.ts";
 
 type Scanner = Pick<
   ReturnType<typeof createScanner>,
   "screenFields" | "screenArguments" | "recordFieldLimit"
 >;
+
+type ContentBlock = Exclude<
+  Extract<
+    ToolHooks["execute.after"],
+    { status: "completed" }
+  >["result"]["content"],
+  string | undefined
+>[number];
 
 function blockFields(count: number) {
   return count > 1 ? count + 1 : count;
@@ -27,6 +36,45 @@ function remainingBytes(blocks: readonly string[]) {
   return remaining;
 }
 
+async function screenToolBlocks(
+  scanner: Scanner,
+  blocks: readonly string[],
+  related: readonly string[] = [],
+  deadline = performance.now() + DEFAULT_TIMEOUT_MS,
+): Promise<{ decision: FieldDecision; related: string[] }> {
+  const count = blocks.length;
+  if (!count && !related.length)
+    return { decision: { kind: "clean", fields: [] }, related: [] };
+  if (blockFields(count) + related.length > MAX_FIELDS) {
+    scanner.recordFieldLimit();
+    return { decision: { kind: "failed" }, related: [] };
+  }
+  const fields = [...blocks];
+  if (count > 1) fields.push(blocks.join(""));
+  const relatedStart = fields.length;
+  const result = await scanner.screenFields([...fields, ...related], {
+    timeoutMs: deadline - performance.now(),
+  });
+  if (result.kind === "failed") return { decision: result, related: [] };
+  const texts = result.fields.slice(0, count);
+  const screenedRelated = result.fields.slice(relatedStart);
+  if (count > 1) {
+    const joined = result.fields[count]!;
+    if (texts.some((text, i) => text !== fields[i])) {
+      if (texts.join("") !== joined)
+        return { decision: { kind: "failed" }, related: [] };
+    } else if (joined !== fields[count])
+      return {
+        decision: { kind: "redacted", fields: [joined] },
+        related: screenedRelated,
+      };
+  }
+  return {
+    decision: { kind: result.kind, fields: texts },
+    related: screenedRelated,
+  };
+}
+
 // HTTP delivery uses LF separators. Clients can also concatenate the blocks
 // directly. Include both views and any structured fields in one repeat scan.
 export async function screenBlocks(
@@ -35,27 +83,8 @@ export async function screenBlocks(
   related: readonly string[] = [],
   deadline = performance.now() + DEFAULT_TIMEOUT_MS,
 ): Promise<FieldDecision> {
-  const count = blocks.length;
-  if (!count) return { kind: "failed" };
-  if (blockFields(count) + related.length > MAX_FIELDS) {
-    scanner.recordFieldLimit();
-    return { kind: "failed" };
-  }
-  const fields = [...blocks];
-  if (count > 1) fields.push(blocks.join(""));
-  const result = await scanner.screenFields([...fields, ...related], {
-    timeoutMs: deadline - performance.now(),
-  });
-  if (result.kind === "failed") return result;
-  const texts = result.fields.slice(0, count);
-  if (count > 1) {
-    const joined = result.fields[count]!;
-    if (texts.some((text, i) => text !== fields[i])) {
-      if (texts.join("") !== joined) return { kind: "failed" };
-    } else if (joined !== fields[count])
-      return { kind: "redacted", fields: [joined] };
-  }
-  return { kind: result.kind, fields: texts };
+  if (!blocks.length) return { kind: "failed" };
+  return (await screenToolBlocks(scanner, blocks, related, deadline)).decision;
 }
 
 const withheld =
@@ -75,7 +104,7 @@ function permissionPrototype(failure: Error) {
     : null;
 }
 
-// OpenCode 2.5.0 classifies refusals with instanceof against private classes.
+// OpenCode 2.6.7 classifies refusals with instanceof against private classes.
 // Expose that identity only to prototype checks. Normal property reads must
 // never reach the original cause, its getters or its serialization methods.
 function screenedError(message: string, prototype: object | null) {
@@ -96,10 +125,16 @@ export async function registerToolScreening(
     "GateGoblin could not verify the tool call. Check the scanner and revise the request.";
   // Reserve the terminal text plus the LF before the JSON fields.
   function resultSnapshot<T>(value: T, remaining: number, reserved = 1) {
+    const budget = remaining - (reserved > 0 ? 1 : 0);
+    const maxFields = MAX_FIELDS - reserved;
+    if (budget <= 0 || maxFields <= 0) {
+      if (maxFields <= 0) scanner.recordFieldLimit();
+      return undefined;
+    }
     return jsonSnapshot(
       value,
-      remaining - 1,
-      MAX_FIELDS - reserved,
+      budget,
+      maxFields,
       scanner.recordFieldLimit,
       "terminal",
     );
@@ -107,7 +142,6 @@ export async function registerToolScreening(
 
   async function checkCall(event: ToolHooks["execute.before"]) {
     const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
-    if (event.codemode) return "Use a direct tool call instead of Code Mode.";
     // OpenCode owns repair and decoding. Its repair notes can depend on the
     // identity of event.input, so use the snapshot only for screening.
     const name = event.tool;
@@ -154,11 +188,12 @@ export async function registerToolScreening(
         const texts = [message];
         const remaining = remainingBytes(texts);
         if (remaining < 0) return;
+        // Errors never preserve metadata; if metadata exceeds budget, drop it
+        // and still screen the error message.
         const related =
           metadata === undefined
             ? []
-            : resultSnapshot({ metadata }, remaining)?.fields;
-        if (!related) return;
+            : (resultSnapshot({ metadata }, remaining)?.fields ?? []);
         const result = await screenBlocks(scanner, texts, related, deadline);
         if (result.kind !== "failed")
           failure.error = screenedError(result.fields[0]!, prototype);
@@ -168,46 +203,165 @@ export async function registerToolScreening(
       const original = event.result;
       event.result = { content: withheld };
       const raw = original.content;
-      const blocks =
-        typeof raw === "string" ? [{ type: "text" as const, text: raw }] : raw;
-      if (!blocks || isProxy(blocks)) return;
+      if (
+        raw !== undefined &&
+        typeof raw !== "string" &&
+        (!Array.isArray(raw) || isProxy(raw))
+      )
+        return;
+      const blocks: readonly ContentBlock[] =
+        raw === undefined
+          ? []
+          : typeof raw === "string"
+            ? [{ type: "text", text: raw }]
+            : raw;
       // An earlier hook's iterator need not respect the array length.
-      const count = Array.isArray(blocks) ? blocks.length : 0;
-      if (!count) return;
-      // Multiple blocks also require a field for their concatenation.
-      if (blockFields(count) > MAX_FIELDS) return scanner.recordFieldLimit();
+      const count = blocks.length;
+      const outBlocks: ContentBlock[] = [];
       const texts: string[] = [];
+      const textSlots: number[] = [];
+      const fileFields: string[] = [];
+      const fileEdits: (((value: string) => void) | null)[] = [];
+      let textBytes = 0;
+      let fileBytes = 0;
+      const usedBytes = () =>
+        (texts.length > 1 ? 2 * textBytes + texts.length : textBytes) +
+        fileBytes;
+
       for (let i = 0; i < count; i++) {
         const block = blocks[i];
-        if (block?.type !== "text") return;
-        const text = block.text;
-        if (typeof text !== "string") return;
-        texts.push(text);
+        if (!block || typeof block !== "object") return;
+        if (block.type === "text") {
+          const { text } = block;
+          if (typeof text !== "string") return;
+          if (text.length > MAX_INPUT_BYTES) return;
+          textSlots.push(outBlocks.length);
+          texts.push(text);
+          textBytes += Buffer.byteLength(text);
+          if (blockFields(texts.length) + fileFields.length > MAX_FIELDS)
+            return scanner.recordFieldLimit();
+          if (usedBytes() > MAX_INPUT_BYTES) return;
+          outBlocks.push({ type: "text", text });
+        } else if (block.type === "file") {
+          const { uri, mime, name } = block;
+          if (
+            typeof uri !== "string" ||
+            typeof mime !== "string" ||
+            (name !== undefined && typeof name !== "string")
+          )
+            return;
+          const copy: {
+            type: "file";
+            uri: string;
+            mime: string;
+            name?: string;
+          } = {
+            type: "file",
+            uri,
+            mime,
+            ...(name !== undefined && { name }),
+          };
+          fileBytes += Buffer.byteLength(mime) + 1;
+          fileFields.push(mime);
+          fileEdits.push(null);
+          if (name !== undefined) {
+            fileBytes += Buffer.byteLength(name) + 1;
+            fileFields.push(name);
+            fileEdits.push((value) => {
+              copy.name = value;
+            });
+          }
+          if (uri.startsWith("data:")) {
+            const comma = uri.indexOf(",");
+            const header = comma === -1 ? uri : uri.slice(0, comma);
+            fileBytes += Buffer.byteLength(header) + 1;
+            fileFields.push(header);
+            fileEdits.push(null);
+            if (blockFields(texts.length) + fileFields.length > MAX_FIELDS)
+              return scanner.recordFieldLimit();
+            const budget = MAX_INPUT_BYTES - usedBytes();
+            if (budget < 0) return;
+            const inline = decodeInlineText(uri, budget, mime);
+            if (inline.kind === "text") {
+              fileBytes += Buffer.byteLength(inline.text) + 1;
+              fileFields.push(inline.text);
+              fileEdits.push((value) => {
+                copy.uri = `data:${inline.mime};base64,${Buffer.from(value).toString("base64")}`;
+              });
+            }
+          } else {
+            fileBytes += Buffer.byteLength(uri) + 1;
+            fileFields.push(uri);
+            fileEdits.push(null);
+          }
+          if (blockFields(texts.length) + fileFields.length > MAX_FIELDS)
+            return scanner.recordFieldLimit();
+          if (usedBytes() > MAX_INPUT_BYTES) return;
+          outBlocks.push(copy);
+        } else {
+          // OpenCode's Tool.Content schema only allows "text" and "file".
+          return;
+        }
       }
-      const remaining = remainingBytes(texts);
-      if (remaining < 0) return;
+
+      const reservedFields = blockFields(texts.length) + fileFields.length;
+      const remaining = MAX_INPUT_BYTES - usedBytes();
+
       const { metadata } = original;
       const output: unknown = original.output;
-      const extra =
-        metadata === undefined && output === undefined
-          ? { value: {}, fields: [] }
-          : resultSnapshot(
-              {
-                ...(metadata !== undefined && { metadata }),
-                ...(output !== undefined && { output }),
-              },
-              remaining,
-              blockFields(count),
-            );
-      if (!extra) return;
-      const result = await screenBlocks(scanner, texts, extra.fields, deadline);
-      if (result.kind === "failed") return;
-      const content = result.fields.map((text) => ({
-        type: "text" as const,
-        text,
-      }));
+      const hasExtra = metadata !== undefined || output !== undefined;
+      // Drop oversized or non-plain metadata/output instead of withholding
+      // already-screened content blocks.
+      const extra = hasExtra
+        ? resultSnapshot(
+            {
+              ...(metadata !== undefined && { metadata }),
+              ...(output !== undefined && { output }),
+            },
+            remaining,
+            reservedFields,
+          )
+        : { value: {}, fields: [] };
+      const extraFields = extra?.fields ?? [];
+
+      const { decision: result, related: screenedRelated } =
+        await screenToolBlocks(
+          scanner,
+          texts,
+          [...fileFields, ...extraFields],
+          deadline,
+        );
+      if (result.kind === "failed") {
+        // If only metadata/output needed scanning and failed, drop it
+        // rather than withholding non-scannable media blocks.
+        if (texts.length === 0 && fileFields.length === 0)
+          event.result = { content: outBlocks };
+        return;
+      }
+      for (let i = 0; i < fileFields.length; i++) {
+        if (screenedRelated[i] !== fileFields[i]) {
+          const edit = fileEdits[i]!;
+          if (edit === null) return;
+          edit(screenedRelated[i]!);
+        }
+      }
+      let content: ContentBlock[];
+      if (result.fields.length === textSlots.length) {
+        for (let i = 0; i < textSlots.length; i++)
+          outBlocks[textSlots[i]!] = { type: "text", text: result.fields[i]! };
+        content = outBlocks;
+      } else {
+        // A secret spanned adjacent text blocks: keep the single redacted
+        // joined text in the first text slot and preserve non-text blocks.
+        const first = textSlots[0]!;
+        const drop = new Set(textSlots.slice(1));
+        outBlocks[first] = { type: "text", text: result.fields[0]! };
+        content = outBlocks.filter((_, i) => !drop.has(i));
+      }
       event.result =
-        result.kind === "clean" ? { content, ...extra.value } : { content };
+        result.kind === "clean" && extra
+          ? { content, ...extra.value }
+          : { content };
     } catch {
       return;
     }

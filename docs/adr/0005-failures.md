@@ -43,6 +43,9 @@ approval. Approving an action does not authorize sending unscreened content.
 Unrelated work can continue, but a scanner outage can interrupt model calls.
 Treat any host path that cannot block affected deliveries as unsupported.
 Deployments that require protection must disable those paths.
+[MADR 0022](0022-scannable-content.md) narrows this failure policy to scannable
+text; GateGoblin does not treat non-scannable media or normal host features as
+screening failures.
 
 ## Confirmation
 

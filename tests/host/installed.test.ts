@@ -1,17 +1,25 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  mkdirSync,
   mkdtempDisposableSync,
   readFileSync,
   realpathSync,
   renameSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { passReadiness, writeHelper } from "../scanner-fixture.ts";
 import { syntheticMarkers } from "../screening-corpus.ts";
 import { install } from "./install.ts";
-import { containsText, reply } from "./provider.ts";
+import {
+  containsText,
+  PNG_1X1_BASE64,
+  reply,
+  responseEvents,
+  stream,
+} from "./provider.ts";
 import {
   assertScannerStopped,
   createSession,
@@ -87,7 +95,7 @@ test("the installed plugin screens prompts and owns one helper per lifecycle", a
       await blocked(
         api(`${session}/prompt`, {
           text: "Read the attachment.",
-          files: [{ uri: `data:application/octet-stream,${marker}` }],
+          files: [{ uri: `https://example.com/${marker}` }],
         }),
       );
       await api("location/reload", {});
@@ -154,7 +162,7 @@ test("attachment failures discard both attempts and admit only a fresh prompt af
         binary,
         `
         ${passReadiness}
-        if(id===4 && length===${Buffer.byteLength(marker)}) {
+        if(id===5 && length===${Buffer.byteLength(marker)}) {
           const fs=await import("node:fs");
           const path=${JSON.stringify(attempts)};
           fs.appendFileSync(path,"x");
@@ -386,28 +394,9 @@ test("admission screens inline text before the inbox, history and provider", asy
         }),
       );
       for (const file of [
-        { uri: `file://${options.cwd}/sample.txt` },
-        { uri: `media:${"0".repeat(64)}` },
-        { uri: "data:text/plain,%FF" },
-        { uri: "data:text/plain;base64,/w==" },
-        { uri: "data:text/plain;base64,YQ" },
-        { uri: "data:text/plain,%00binary" },
-        { uri: "data:text/plain,%1B%5B2J" },
-        { uri: "data:text/plain,%1B%5B31m%1B%5B2K" },
-        { uri: "data:text/plain,%1B%5B31" },
-        { uri: "data:text/plain,%1B%5B31m%25PDF-1.4" },
-        { uri: `data:text/plain;base64,${base64("\x1b[m".repeat(64))}` },
-        { uri: `data:text/plain;base64,${base64(pdf + "\x1b[m".repeat(64))}` },
-        // Shortening the marker pushes ESC bytes above the host's text limit.
-        {
-          uri: `data:text/plain;base64,${base64(pdf + promptMarker + "\n" + "\x1b[m".repeat(120))}`,
-        },
-        { uri: "data:text/plain,%25PDF-1.4%20example" },
-        { uri: `data:text/plain;base64,${base64("GIF89a example")}` },
-        { uri: "data:text/plain,RIFF1234WAVE" },
-        { uri: `data:text/plain,${encodeURIComponent("🗝ftypisom")}` },
+        { uri: `https://example.com/${fileMarker}` },
+        { uri: `file://${options.cwd}/${fileMarker}.txt` },
         { ...inline, source: { type: "uri", uri: `file:///${fileMarker}` } },
-        { ...inline, mention: { start: 0, end: 4, text: fileMarker } },
       ]) {
         await blocked(
           api(`${rejected}/prompt`, {
@@ -418,9 +407,8 @@ test("admission screens inline text before the inbox, history and provider", asy
       }
       for (const extra of [
         { metadata: { sample: fileMarker } },
-        { agents: [{ name: "build" }] },
-        { skills: [{ id: "example" }] },
-        { files: Array(33).fill(inline) },
+        { agents: [{ name: fileMarker }] },
+        { skills: [{ id: fileMarker }] },
       ])
         await blocked(
           api(`${rejected}/prompt`, { text: input.text, ...extra }),
@@ -463,3 +451,208 @@ test("admission screens inline text before the inbox, history and provider", asy
     await provider.stop(true);
   }
 }, 60000);
+
+for (const socket of [false, true]) {
+  test(`${socket ? "WebSocket" : "HTTP"} admits @file, @dir, @agent, /skill, metadata and media while screening deferred and disguised text`, async () => {
+    using temp = mkdtempDisposableSync(join(tmpdir(), "prompt-refs-"));
+    const root = realpathSync(temp.path);
+    const plugin = await install(root);
+    const [
+      fileMarker,
+      dirMarker,
+      skillMarker,
+      disguisedMarker,
+      truncatedMarker,
+    ] = [
+      syntheticMarkers[0],
+      syntheticMarkers[1],
+      "ghp_" +
+        createHash("sha256")
+          .update("prompt-refs:skill")
+          .digest("hex")
+          .slice(0, 36),
+      "ghp_" +
+        createHash("sha256")
+          .update("prompt-refs:disguised")
+          .digest("hex")
+          .slice(0, 36),
+      "ghp_" +
+        createHash("sha256")
+          .update("prompt-refs:truncated")
+          .digest("hex")
+          .slice(0, 36),
+    ];
+    const pngBytes = Buffer.from(PNG_1X1_BASE64, "base64");
+    const pngSha = createHash("sha256").update(pngBytes).digest("hex");
+    const received: string[] = [];
+
+    const provider = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request, server) {
+        if (server.upgrade(request)) return;
+        received.push(await request.text());
+        return stream([{ content: "Done" }]);
+      },
+      websocket: {
+        message(ws, raw) {
+          const n = received.push(raw.toString());
+          for (const event of responseEvents("Done", n))
+            ws.send(JSON.stringify(event));
+        },
+      },
+    });
+
+    try {
+      const url = `http://127.0.0.1:${provider.port}/v1`;
+      const options = project(
+        root,
+        socket ? { webSocket: url } : url,
+        "unused",
+        plugin,
+      );
+      const configPath = join(root, "config", "opencode", "opencode.json");
+      const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      config.experimental = { media_blob: true };
+      writeFileSync(configPath, JSON.stringify(config));
+      const notesPath = join(options.cwd, "notes.txt");
+      writeFileSync(
+        notesPath,
+        `line-one benign\nline-two secret=${fileMarker} tail\nline-three end\n`,
+      );
+      const entriesDir = join(options.cwd, "entries");
+      mkdirSync(entriesDir);
+      writeFileSync(join(entriesDir, "benign-entry.txt"), "ok");
+      writeFileSync(join(entriesDir, `leak-${dirMarker}.txt`), "ok");
+      const pngPath = join(options.cwd, "shot.png");
+      writeFileSync(pngPath, pngBytes);
+      // 4 MiB PDF (> 5.3 MiB base64) would exceed the 8 MiB text scan budget if
+      // outgoing request screening did not skip non-text media payloads.
+      const pdfPath = join(options.cwd, "report.pdf");
+      const pdfHeader = Buffer.from("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
+      const pdfBytes = Buffer.alloc(4 * 1024 * 1024, 0x20);
+      pdfHeader.copy(pdfBytes);
+      writeFileSync(pdfPath, pdfBytes);
+
+      const skillDir = join(
+        root,
+        "config",
+        "opencode",
+        "skills",
+        "release-check",
+      );
+      mkdirSync(skillDir, { recursive: true });
+      writeFileSync(
+        join(skillDir, "SKILL.md"),
+        `---\nname: release-check\ndescription: Verify release checklist\n---\nRun release check with token=${skillMarker} and report status.\n`,
+      );
+
+      await withServer(options, async (api) => {
+        // Turn 1: @file (range), @dir, @agent, /skill, metadata, inline PNG,
+        // file: PNG, 4 MiB file: PDF, and disguised UTF-8 text declared as image/png.
+        const session = await createSession(api);
+        const disguised = Buffer.from(`disguised=${disguisedMarker}`).toString(
+          "base64",
+        );
+        await api(`${session}/prompt`, {
+          text: "Review @notes.txt @entries @build /release-check",
+          metadata: { source: "tui", nested: { turn: 1 } },
+          agents: [
+            {
+              name: "build",
+              mention: { start: 27, end: 33, text: "@build" },
+            },
+          ],
+          skills: [
+            {
+              id: "release-check",
+              mention: { start: 34, end: 48, text: "/release-check" },
+            },
+          ],
+          files: [
+            {
+              uri: `file://${notesPath}?start=2&end=2`,
+              source: { type: "uri", uri: `file://${notesPath}` },
+              name: "notes.txt",
+              mention: { start: 7, end: 17, text: `@${disguisedMarker}` },
+            },
+            {
+              uri: `file://${entriesDir}`,
+              name: "entries",
+              mention: { start: 18, end: 26, text: "@entries" },
+            },
+            {
+              uri: `data:image/png;base64,${PNG_1X1_BASE64}`,
+              name: "inline.png",
+            },
+            {
+              uri: `file://${pngPath}`,
+              name: "shot.png",
+            },
+            {
+              uri: `file://${pdfPath}`,
+              name: "report.pdf",
+            },
+            {
+              uri: `data:image/png;base64,${disguised}`,
+              name: "disguised.txt",
+            },
+          ],
+        });
+        await api(`experimental/${session}/wait`, {});
+
+        // Mention text was redacted at admission before storage.
+        const history = JSON.stringify(await api(`${session}/message`));
+        expect(history.includes("@[REDACTED]")).toBeTrue();
+
+        // Turn 2: text follow-up in the same session replaying the 4 MiB PDF still works.
+        await api(`${session}/prompt`, {
+          text: `Follow-up check ${truncatedMarker}`,
+        });
+        await api(`experimental/${session}/wait`, {});
+
+        // Turn 3: re-attach the staged PNG via media:<sha256> ref.
+        const followUp = await createSession(api);
+        await api(`${followUp}/prompt`, {
+          text: "Inspect stored image",
+          files: [{ uri: `media:${pngSha}`, name: "reattached.png" }],
+        });
+        await api(`experimental/${followUp}/wait`, {});
+      });
+
+      expect(received).toHaveLength(3);
+      const [first, second, third] = received;
+      for (const body of received) {
+        expect(body.includes(fileMarker)).toBeFalse();
+        expect(body.includes(dirMarker)).toBeFalse();
+        expect(body.includes(skillMarker)).toBeFalse();
+        expect(body.includes(disguisedMarker)).toBeFalse();
+        expect(body.includes(truncatedMarker)).toBeFalse();
+      }
+      // Deferred @file (line range), @dir, /skill and disguised text were screened before provider delivery.
+      expect(first!.includes("line-two secret=[REDACTED] tail")).toBeTrue();
+      expect(first!.includes("line-one benign")).toBeFalse();
+      expect(first!.includes("benign-entry.txt")).toBeTrue();
+      expect(first!.includes("leak-[REDACTED].txt")).toBeTrue();
+      expect(
+        first!.includes(
+          "Run release check with token=[REDACTED] and report status.",
+        ),
+      ).toBeTrue();
+      expect(first!.includes("disguised=[REDACTED]")).toBeTrue();
+      // Genuine PNG and 4 MiB PDF arrived intact, and the follow-up turn succeeded.
+      expect(first!.includes("data:image/png;base64,")).toBeTrue();
+      expect(first!.includes("data:application/pdf;base64,")).toBeTrue();
+      expect(second!.includes("Follow-up check [REDACTED]")).toBeTrue();
+      if (!socket)
+        expect(second!.includes("data:application/pdf;base64,")).toBeTrue();
+      expect(third!.includes("Inspect stored image")).toBeTrue();
+      expect(third!.includes("data:image/png;base64,")).toBeTrue();
+    } finally {
+      await provider.stop(true);
+    }
+  }, 60000);
+}

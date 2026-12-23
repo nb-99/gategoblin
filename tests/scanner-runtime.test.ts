@@ -358,10 +358,11 @@ test("request hooks reject unsupported HTTP bodies and enforce byte and value bu
       body: "{}",
     });
     const limit = 8 * 1024 * 1024;
+    const rawLimit = 32 * 1024 * 1024;
     let cancelled = false;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(new Uint8Array(limit));
+        controller.enqueue(new Uint8Array(rawLimit));
         controller.enqueue(new Uint8Array(1));
       },
       cancel() {
@@ -465,7 +466,7 @@ test("HTTP readers share a preparation budget and return capacity on every exit"
       expect(overflow).toBe(403);
       abort = new AbortController();
     }
-    await saturate(4, new Uint8Array(8 * 1024 * 1024).fill(32));
+    await saturate(4, new Uint8Array(32 * 1024 * 1024).fill(32));
     expect(await deliver("{}")).toBe(200);
     expect(await deliver("{")).toBe(403);
     await saturate(32, new Uint8Array([32]));
@@ -1560,8 +1561,17 @@ test("the tool hook screens input without reading the definition or replacing th
     };
     await before(direct);
     expect(direct.input).toBe(input);
+    // Code Mode tool calls are screened just like direct calls.
+    await before({
+      tool: "execute",
+      codemode: true,
+      input: { code: "return 1;" },
+    });
     for (const [event, message] of [
-      [{ codemode: true }, "Use a direct tool call instead of Code Mode."],
+      [
+        { tool: "execute", codemode: true, input: { code: fixture } },
+        "Revise the tool name or arguments to remove flagged values.",
+      ],
       [
         {
           tool: "read",
@@ -1583,6 +1593,8 @@ test("the tool hook screens input without reading the definition or replacing th
     }
     expect(diagnostics.snapshot().map((row) => row.outcome)).toEqual([
       "clean",
+      "clean",
+      "withheld",
       "withheld",
     ]);
   } finally {
@@ -1645,16 +1657,23 @@ test("oversized tool snapshots report one field-limit rejection without scanning
       refusal instanceof Error && refusal.message.includes("1022 distinct"),
     ).toBeTrue();
     const output = input; // One extra field for the output key.
-    const event = {
+    const event: {
+      status: "completed";
+      result: { content: unknown; output?: unknown };
+    } = {
       status: "completed",
       result: { content: "Found 100 matches", output },
     };
     await hooks.get("execute.after")!(event);
-    expect(event.result.content).toContain("GateGoblin withheld");
+    // Oversized output/metadata is dropped instead of withholding screened text.
+    expect(event.result).toEqual({
+      content: [{ type: "text", text: "Found 100 matches" }],
+    });
     expect(diagnostics.snapshot()).toMatchObject([
       { outcome: "clean", attempts: 1, fieldsScanned: 1024 },
       { outcome: "field-limit", attempts: 0, fieldsScanned: 0 },
       { outcome: "field-limit", attempts: 0, fieldsScanned: 0 },
+      { outcome: "clean", attempts: 1, fieldsScanned: 1 },
     ]);
   } finally {
     await scanner.close();
@@ -1861,8 +1880,8 @@ test("styled bodies retain their neighbors without joining the end of a log to i
     await screenPrompt({ prompt }, scanner);
     expect(prompt.text === "Compare [REDACTED] and [REDACTED]").toBeTrue();
     expect(diagnostics.snapshot()).toMatchObject([
-      { outcome: "clean", fieldsScanned: 3, attempts: 1 },
-      { outcome: "redacted", fieldsScanned: 3, attempts: 1 },
+      { outcome: "clean", fieldsScanned: 4, attempts: 1 },
+      { outcome: "redacted", fieldsScanned: 4, attempts: 1 },
     ]);
   } finally {
     await scanner.close();
@@ -2097,5 +2116,481 @@ test("another repository, an unknown identity and an outage cannot use a fixture
     } finally {
       await scanner.close();
     }
+  }
+});
+
+test("outgoing request screening skips base64 media payloads without exempting text or tampered URLs", async () => {
+  type Session = Parameters<typeof registerRequestScreening>[0];
+  const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
+  const hooks = new Map<string, (event: unknown) => Promise<void>>();
+  const session = {
+    hook(name: string, fn: (event: unknown) => Promise<void>) {
+      hooks.set(name, fn);
+      return Promise.resolve();
+    },
+  };
+  await registerRequestScreening(session as unknown as Session, scanner);
+  const http = hooks.get("http.request")!;
+  const headers = { "content-type": "application/json" };
+  try {
+    // 10 MiB of base64 across OpenAI, Anthropic, Gemini and audio formats
+    // exceeds the 8 MiB text scan budget, yet passes through while text
+    // secrets in the same request are redacted.
+    const bigBase64 = "A".repeat(3 * 1024 * 1024);
+    const body = JSON.stringify({
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: `Review ${fixture}` },
+            {
+              type: "image_url",
+              image_url: { url: `data:image/png;base64,${bigBase64}` },
+            },
+            {
+              type: "file",
+              file: {
+                file_data: `data:application/pdf;base64,${bigBase64}`,
+              },
+            },
+            {
+              type: "document",
+              source: {
+                type: "base64",
+                media_type: "application/pdf",
+                data: bigBase64,
+              },
+            },
+            {
+              type: "inline",
+              inlineData: { mimeType: "image/jpeg", data: bigBase64 },
+            },
+            {
+              type: "input_audio",
+              input_audio: { data: "AAAA", format: "wav" },
+            },
+          ],
+        },
+      ],
+    });
+    const mediaEvent: { request: Request; response?: Response } = {
+      request: new Request("https://api.example/v1/chat/completions", {
+        method: "POST",
+        headers,
+        body,
+      }),
+    };
+    await http(mediaEvent);
+    expect(mediaEvent.response).toBeUndefined();
+    const sent = await mediaEvent.request.text();
+    expect(sent.includes(fixture)).toBeFalse();
+    expect(sent.includes("Review [REDACTED]")).toBeTrue();
+    expect(sent.includes(`data:image/png;base64,${bigBase64}`)).toBeTrue();
+    expect(
+      sent.includes(`data:application/pdf;base64,${bigBase64}`),
+    ).toBeTrue();
+
+    // Base64-alphabet-only marker verifies scoping even when NON_BASE64 would
+    // not reject the value on its own.
+    const b64Marker =
+      "AKIA" +
+      createHash("sha256")
+        .update("corpus:aws-b64-1")
+        .digest("base64")
+        .toUpperCase()
+        .replace(/[^A-Z2-7]/g, "")
+        .slice(0, 16);
+
+    // Text fields starting with a data:image prefix, media URLs with extra
+    // MIME parameters, non-base64 media fields, application/octet-stream
+    // payloads, metadata, tool schemas and tool-call arguments with media
+    // shapes are all still scanned and redacted (never skipped or refused).
+    for (const [marker, payload] of [
+      [
+        fixture,
+        {
+          messages: [
+            { role: "user", content: `data:image/png;base64,AAAA\n${fixture}` },
+          ],
+        },
+      ],
+      [
+        fixture,
+        {
+          messages: [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "image_url",
+                  image_url: {
+                    url: `data:image/png;name=${fixture};base64,AAAA`,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        fixture,
+        {
+          messages: [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "image_url",
+                  image_url: {
+                    url: `data:image/png;base64,token = ${fixture}`,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        fixture,
+        {
+          model: "m",
+          input: [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "input_file",
+                  filename: ".env",
+                  file_data: `data:application/octet-stream;base64,${Buffer.from(`TOKEN=${fixture}\n`).toString("base64")}`,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        b64Marker,
+        {
+          model: "m",
+          metadata: {
+            inlineData: { mimeType: "image/png", data: b64Marker },
+          },
+          messages: [{ role: "user", content: "hi" }],
+        },
+      ],
+      [
+        b64Marker,
+        {
+          model: "m",
+          tools: [
+            {
+              type: "function",
+              function: {
+                name: "inspect",
+                parameters: {
+                  default: {
+                    image_url: {
+                      url: `data:image/png;base64,${b64Marker}`,
+                    },
+                  },
+                },
+              },
+            },
+          ],
+          messages: [{ role: "user", content: "hi" }],
+        },
+      ],
+      [
+        fixture,
+        {
+          model: "m",
+          messages: [
+            {
+              role: "assistant",
+              tool_calls: [
+                {
+                  id: "1",
+                  type: "function",
+                  function: {
+                    name: "inspect",
+                    arguments: JSON.stringify({
+                      mimeType: "image/png",
+                      data: fixture,
+                    }),
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        b64Marker,
+        {
+          model: "m",
+          messages: [
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "t1",
+                  name: "inspect",
+                  input: {
+                    inlineData: { mimeType: "image/png", data: b64Marker },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        b64Marker,
+        {
+          model: "m",
+          messages: [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "document",
+                  source: {
+                    type: "base64",
+                    media_type: "application/pdf+json",
+                    data: b64Marker,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        b64Marker,
+        {
+          model: "m",
+          response_format: {
+            type: "json_schema",
+            json_schema: {
+              name: "out",
+              schema: {
+                examples: [
+                  {
+                    inlineData: { mimeType: "image/png", data: b64Marker },
+                  },
+                ],
+              },
+            },
+          },
+          messages: [{ role: "user", content: "hi" }],
+        },
+      ],
+      [
+        b64Marker,
+        {
+          model: "m",
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  functionResponse: {
+                    name: "inspect",
+                    response: {
+                      inlineData: { mimeType: "image/png", data: b64Marker },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        b64Marker,
+        {
+          model: "m",
+          contents: [
+            {
+              role: "model",
+              parts: [
+                {
+                  functionCall: {
+                    name: "inspect",
+                    args: {
+                      inlineData: { mimeType: "image/png", data: b64Marker },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    ] as const) {
+      const event: { request: Request; response?: Response } = {
+        request: new Request("https://api.example/v1/chat/completions", {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+        }),
+      };
+      await http(event);
+      expect(event.response).toBeUndefined();
+      const rewritten = await event.request.text();
+      expect(rewritten.includes(marker)).toBeFalse();
+      expect(rewritten.includes("[REDACTED]")).toBeTrue();
+    }
+  } finally {
+    await scanner.close();
+  }
+});
+
+test("tool execute.after preserves empty and media-only results and drops non-plain metadata", async () => {
+  type Tool = Parameters<typeof registerToolScreening>[0];
+  const scanner = createScanner({ binary, diagnostics: createDiagnostics() });
+  const hooks = new Map<string, (event: unknown) => Promise<void>>();
+  const tool = {
+    hook(name: string, fn: (event: unknown) => Promise<void>) {
+      hooks.set(name, fn);
+      return Promise.resolve();
+    },
+  };
+  await registerToolScreening(tool as unknown as Tool, scanner);
+  const after = hooks.get("execute.after")!;
+  try {
+    for (const content of [undefined, []]) {
+      const event: {
+        status: "completed";
+        result: { content?: unknown; metadata?: Record<string, unknown> };
+      } = {
+        status: "completed",
+        result: { content },
+      };
+      await after(event);
+      expect(event.result).toEqual({ content: [] });
+    }
+    const imageBlock = {
+      type: "file",
+      mime: "image/png",
+      uri: "data:image/png;base64,AAAA",
+    };
+    const mediaEvent: {
+      status: "completed";
+      result: { content: unknown; metadata?: Record<string, unknown> };
+    } = {
+      status: "completed",
+      result: {
+        content: [imageBlock],
+        metadata: {
+          get sneaky() {
+            throw new Error(fixture);
+          },
+        },
+      },
+    };
+    await after(mediaEvent);
+    expect(mediaEvent.result).toEqual({ content: [imageBlock] });
+
+    // Structured text and UTF-8 octet-stream file blocks are redacted in place,
+    // while binary octet-stream blocks pass through untouched.
+    const jsonEvent: {
+      status: "completed";
+      result: { content: unknown };
+    } = {
+      status: "completed",
+      result: {
+        content: [
+          {
+            type: "file",
+            mime: "application/json",
+            uri: `data:application/json;base64,${Buffer.from(JSON.stringify({ token: fixture })).toString("base64")}`,
+          },
+          {
+            type: "file",
+            mime: "application/octet-stream",
+            uri: `data:application/octet-stream;base64,${Buffer.from(`TOKEN=${fixture}\n`).toString("base64")}`,
+          },
+          {
+            type: "file",
+            mime: "application/octet-stream",
+            uri: "data:application/octet-stream;base64,/w==",
+          },
+          {
+            type: "file",
+            mime: "application/json; charset=utf-8",
+            uri: `data:;base64,${Buffer.from(JSON.stringify({ token: fixture })).toString("base64")}`,
+          },
+          {
+            type: "file",
+            mime: "text/plain",
+            uri: `data:text/plain,usage 100% token=${fixture}`,
+          },
+        ],
+      },
+    };
+    await after(jsonEvent);
+    expect(jsonEvent.result).toEqual({
+      content: [
+        {
+          type: "file",
+          mime: "application/json",
+          uri: `data:application/json;base64,${Buffer.from('{"token":"[REDACTED]"}').toString("base64")}`,
+        },
+        {
+          type: "file",
+          mime: "application/octet-stream",
+          uri: `data:application/octet-stream;base64,${Buffer.from("TOKEN=[REDACTED]\n").toString("base64")}`,
+        },
+        {
+          type: "file",
+          mime: "application/octet-stream",
+          uri: "data:application/octet-stream;base64,/w==",
+        },
+        {
+          type: "file",
+          mime: "application/json; charset=utf-8",
+          uri: `data:application/json;base64,${Buffer.from('{"token":"[REDACTED]"}').toString("base64")}`,
+        },
+        {
+          type: "file",
+          mime: "text/plain",
+          uri: `data:text/plain;base64,${Buffer.from("usage 100% token=[REDACTED]").toString("base64")}`,
+        },
+      ],
+    });
+
+    // Flagged data: URI headers, flagged MIME descriptors and non-protocol
+    // content block types are withheld.
+    for (const content of [
+      [
+        {
+          type: "file",
+          mime: "application/pdf",
+          uri: `data:application/pdf;name=${fixture};base64,JVBERi0xLjQ=`,
+        },
+      ],
+      [
+        {
+          type: "file",
+          mime: `application/x-${fixture}`,
+          uri: "data:application/octet-stream;base64,/w==",
+        },
+      ],
+      [{ type: "resource", text: fixture }],
+    ]) {
+      const withheldEvent: {
+        status: "completed";
+        result: { content: unknown };
+      } = {
+        status: "completed",
+        result: { content },
+      };
+      await after(withheldEvent);
+      expect(withheldEvent.result.content).toContain("GateGoblin withheld");
+    }
+  } finally {
+    await scanner.close();
   }
 });
