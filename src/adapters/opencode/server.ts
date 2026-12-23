@@ -16,6 +16,14 @@ const binary = fileURLToPath(
   new URL("../../../bin/gategoblin-scanner", import.meta.url),
 );
 
+export const AGENT_GUIDANCE = [
+  "# GateGoblin",
+  "",
+  "GateGoblin screens prompts, tool calls, tool responses and outgoing model requests for secrets.",
+  "- Treat `[REDACTED]` in prompts, tool results or errors as an intentional redaction, not literal content. Do not write `[REDACTED]` into files or try to recover, encode, split or re-read the hidden value through another tool.",
+  "- When a tool call or response is refused or withheld by GateGoblin (for example, `Revise the tool name or arguments to remove flagged values.` or `GateGoblin withheld the tool response...`), do not retry the same payload or obfuscate it to bypass screening. Remove the flagged value, or report a likely false positive or scanner error to the user.",
+].join("\n");
+
 export default {
   id: "gategoblin",
   async setup(ctx) {
@@ -24,6 +32,9 @@ export default {
       await registerRequestScreening(ctx.session, scanner);
       await registerToolScreening(ctx.tool, scanner);
       await ctx.session.hook("prompt", (event) => screenPrompt(event, scanner));
+      await ctx.session.hook("context", (event) => {
+        event.system.push({ type: "text", text: AGENT_GUIDANCE });
+      });
     } catch (error) {
       await scanner.close();
       throw error;

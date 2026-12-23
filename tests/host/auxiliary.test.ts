@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AGENT_GUIDANCE } from "../../src/adapters/opencode/server.ts";
 import { install } from "./install.ts";
 import { responseEvents, stream } from "./provider.ts";
 import { createSession, project, record, withServer } from "./server.ts";
@@ -198,6 +199,7 @@ async function exercise(socket: boolean) {
     await server.stop(true);
   }
   const path = socket ? "/v1/responses" : "/v1/chat/completions";
+  const guidance = JSON.stringify(AGENT_GUIDANCE).slice(1, -1);
   expect(hooksAgree).toBeTrue();
   function only(kind: string | null) {
     const matches = calls.filter((c) => c.kind === kind);
@@ -210,22 +212,40 @@ async function exercise(socket: boolean) {
   expect(
     title.includes("Plan release") && title.includes(screened("title")),
   ).toBeTrue();
+  expect(title.includes(guidance)).toBeFalse();
   const generate = only("generate");
   expect(generate.includes("Transient request")).toBeTrue();
   expect(
     generate.includes(screened("session")) &&
       generate.includes(screened("reply")),
   ).toBeTrue();
+  expect(generate.includes(guidance)).toBeFalse();
   const compact = only("compaction");
   expect(
     compact.includes(screened("compact")) &&
       compact.includes(screened("reply")),
   ).toBeTrue();
+  expect(compact.includes(guidance)).toBeFalse();
   const turns = calls.filter((c) => c.kind === "primary");
   // The nested reply wakes its parent, whose reply wakes the original session.
   expect(turns.map((c) => c.transport)).toEqual(
     Array<string>(5).fill(socket ? "ws" : path),
   );
+  expect(
+    turns.map((turn) =>
+      turn.body.includes(guidance)
+        ? "guidance"
+        : turn.body.includes("previous_response_id")
+          ? "continued"
+          : "missing",
+    ),
+  ).toEqual([
+    "guidance",
+    "guidance",
+    "guidance",
+    "guidance",
+    socket ? "continued" : "guidance",
+  ]);
   const resumed = turns[1]!.body;
   expect(
     resumed.includes("Resume release: Stateless result") &&
@@ -242,6 +262,7 @@ async function exercise(socket: boolean) {
   const stateless = only(null);
   expect(stateless.includes(sample("stateless"))).toBeTrue();
   expect(stateless.includes("Transient request")).toBeFalse();
+  expect(stateless.includes(guidance)).toBeFalse();
   for (const call of calls) {
     const exposed = labels.filter((label) => call.body.includes(marker(label)));
     expect(exposed).toEqual(call.kind === null ? ["stateless"] : []);
