@@ -50,7 +50,7 @@ Compilation adds a build step but avoids relying on the host to transpile
 TypeScript. Each emitted import must resolve from the installed package.
 A successful Bun test run does not prove installability. TypeScript
 checks SDK usage but skips declaration-file checks because `@opencode/ai`
-2.5.1 has incompatible optional `usage` fields. On SDK upgrades, retry
+2.6.7 has incompatible optional `usage` fields. On SDK upgrades, retry
 `node_modules/.bin/tsc --skipLibCheck false`.
 
 ## Confirmation
@@ -63,6 +63,6 @@ development dependencies omitted. Verify that OpenCode loads the compiled
 entry point using the [host matrix](0010-opencode-tests.md). Repeat the load
 test with the Nix package and verify reproducible builds from pinned inputs.
 The Nix flake package (`nix/package.nix`) now checks reproducible builds and
-OpenCode 2.5.0 loading via `just verify-nix`; portable npm packaging and the
+OpenCode 2.6.7 loading via `just verify-nix`; portable npm packaging and the
 full host-matrix lifecycle checks remain tracked under
 [#20](https://github.com/nb-99/gategoblin/issues/20).

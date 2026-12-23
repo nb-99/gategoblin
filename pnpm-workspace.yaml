@@ -1,3 +1,10 @@
 # Allow the v5 migration before the 24-hour window ends on 2026-12-18.
+# Allow the @opencode/* 2.6.7 upgrade before its 24-hour window ends on 2026-12-23T09:52Z.
 minimumReleaseAgeExclude:
   - fast-check@5.0.1
+  - "@opencode/ai@2.6.7"
+  - "@opencode/client@2.6.7"
+  - "@opencode/plugin@2.6.7"
+  - "@opencode/protocol@2.6.7"
+  - "@opencode/schema@2.6.7"
+  - "@opencode/util@2.6.7"

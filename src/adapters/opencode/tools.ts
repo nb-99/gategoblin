@@ -75,7 +75,7 @@ function permissionPrototype(failure: Error) {
     : null;
 }
 
-// OpenCode 2.5.0 classifies refusals with instanceof against private classes.
+// OpenCode 2.6.7 classifies refusals with instanceof against private classes.
 // Expose that identity only to prototype checks. Normal property reads must
 // never reach the original cause, its getters or its serialization methods.
 function screenedError(message: string, prototype: object | null) {

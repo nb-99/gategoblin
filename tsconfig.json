@@ -7,7 +7,7 @@
     "types": ["bun"],
     "noEmit": true,
     "strict": true,
-    // @opencode/ai 2.5.1 has incompatible optional usage fields in events.d.ts.
+    // @opencode/ai 2.6.7 has incompatible optional usage fields in events.d.ts.
     "skipLibCheck": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,

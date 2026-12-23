@@ -1,14 +1,16 @@
 import type { Plugin } from "@opencode/plugin";
 import type { SessionPrompt } from "@opencode/plugin/promise/session";
 import { fileURLToPath } from "node:url";
+import { isProxy } from "node:util/types";
 import { createDiagnostics } from "../../diagnostics.ts";
+import { MAX_FIELDS } from "../../protection/screen.ts";
 import { createScanner, DEFAULT_TIMEOUT_MS } from "../scanner/service.ts";
 import { MAX_INPUT_BYTES } from "../scanner/transport.ts";
-import { checkedText, inlineText, unstyled } from "./attachment.ts";
+import { checkedText, inspectDataAttachment, unstyled } from "./attachment.ts";
 import { registerRequestScreening } from "./requests.ts";
+import { jsonSnapshot } from "./tool-json.ts";
 import { registerToolScreening } from "./tools.ts";
 
-// One prompt plus name, description, body and optional unstyled body per file.
 const MAX_ATTACHMENTS = 32;
 
 // Resolve the matched helper from the installation, never from project options.
@@ -32,43 +34,53 @@ export default {
   },
 } satisfies Plugin.Plugin;
 
+function isEmptyPlainObject(value: Record<string, unknown>) {
+  return (
+    !isProxy(value) &&
+    Object.getPrototypeOf(value) === Object.prototype &&
+    Reflect.ownKeys(value).length === 0
+  );
+}
+
 export async function screenPrompt(
   { prompt, metadata }: Pick<SessionPrompt, "prompt" | "metadata">,
   scanner: Pick<ReturnType<typeof createScanner>, "screenFields">,
 ) {
-  // OpenCode stores the edited draft and resolves references after this hook.
+  // OpenCode resolves file: URIs, media: refs and skills after this hook.
+  // Admission screens all admission-visible text, inline text data: URLs,
+  // identifiers, URIs and metadata; outgoing screening covers resolved text.
   const files = prompt.files ?? [];
   if (files.length > MAX_ATTACHMENTS)
     throw new Error(
-      `Reduce the prompt to at most ${MAX_ATTACHMENTS} inline text files.`,
+      `Reduce the prompt to at most ${MAX_ATTACHMENTS} attachments.`,
     );
-  if (
-    (metadata && Object.keys(metadata).length) ||
-    prompt.agents?.length ||
-    prompt.skills?.length ||
-    files.some((file) => file.mention)
-  )
-    throw new Error(
-      "Remove prompt metadata, agent references, skills and file mentions before submitting.",
-    );
-  if (files.some((file) => file.source?.type === "uri"))
-    throw new Error("Replace URI-backed sources with inline text attachments.");
 
   // All fields share one admission budget, including time spent in the queue.
   const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
   let remaining = MAX_INPUT_BYTES;
   const fields: string[] = [];
-  const edits: ((value: string) => void)[] = [];
+  const edits: (((value: string) => void) | null)[] = [];
   const styled: { index: number; plain: string }[] = [];
   function reserve(text: string) {
+    if (fields.length + styled.length >= MAX_FIELDS)
+      throw new Error("Reduce the number of fields in the prompt to screen.");
     remaining -= Buffer.byteLength(text) + (fields.length ? 1 : 0);
     if (remaining < 0)
       throw new Error("Reduce the prompt and its attachments to 8 MiB.");
   }
-  function add(text: string, edit: (value: string) => void) {
+  function add(text: string, edit: ((value: string) => void) | null) {
     reserve(text);
     fields.push(text);
     edits.push(edit);
+  }
+  function protect(text: string) {
+    add(text, null);
+  }
+  function addMention(mention?: { text: string }) {
+    if (mention !== undefined)
+      add(mention.text, (value) => {
+        mention.text = value;
+      });
   }
 
   add(prompt.text, (value) => {
@@ -83,16 +95,50 @@ export async function screenPrompt(
       add(file.description, (value) => {
         file.description = value;
       });
-    const { text, plain } = inlineText(file.uri, remaining);
-    if (plain !== text) {
-      reserve(plain);
-      styled.push({ index: fields.length, plain });
+    addMention(file.mention);
+    if (file.source?.type === "uri") protect(file.source.uri);
+    const { uri } = file;
+    if (uri.startsWith("data:")) {
+      const attachment = inspectDataAttachment(uri, remaining);
+      if (attachment.kind === "text") {
+        const { text, plain } = attachment;
+        if (plain !== text) {
+          reserve(plain);
+          styled.push({ index: fields.length, plain });
+        }
+        add(text, (value) => {
+          checkedText(value);
+          file.uri = `data:text/plain;base64,${Buffer.from(value).toString("base64")}`;
+        });
+      }
+    } else if (uri.startsWith("file:") || uri.startsWith("media:")) {
+      protect(uri);
+    } else {
+      throw new Error("Use a file:, data: or media: attachment URI.");
     }
-    add(text, (value) => {
-      checkedText(value);
-      file.uri = `data:text/plain;base64,${Buffer.from(value).toString("base64")}`;
-    });
   }
+  for (const agent of prompt.agents ?? []) {
+    protect(agent.name);
+    addMention(agent.mention);
+  }
+  for (const skill of prompt.skills ?? []) {
+    protect(skill.id);
+    addMention(skill.mention);
+  }
+  if (metadata !== undefined && !isEmptyPlainObject(metadata)) {
+    const budget = remaining - 1;
+    const maxMetadataFields = MAX_FIELDS - fields.length - styled.length;
+    const snapshot =
+      budget > 0 && maxMetadataFields > 0
+        ? jsonSnapshot(metadata, budget, maxMetadataFields)
+        : undefined;
+    if (!snapshot)
+      throw new Error(
+        "Use plain JSON metadata within the prompt screening budget.",
+      );
+    for (const field of snapshot.fields) protect(field);
+  }
+
   // Keep the original fields adjacent for cross-field checks. A style
   // change can split a secret that is visible in the rendered log.
   const plainStart = fields.length;
@@ -122,6 +168,13 @@ export async function screenPrompt(
       result.fields[index] = screenedPlain;
     else result.fields[index] = "[REDACTED]";
   }
+  // Refuse flagged identifiers, URIs and metadata before mutating any field.
   for (const [i, edit] of edits.entries())
-    if (result.fields[i] !== fields[i]) edit(result.fields[i]!);
+    if (edit === null && result.fields[i] !== fields[i])
+      throw new Error(
+        "Remove flagged values from prompt metadata, identifiers or URIs before submitting.",
+      );
+  for (const [i, edit] of edits.entries())
+    if (edit !== null && result.fields[i] !== fields[i])
+      edit(result.fields[i]!);
 }

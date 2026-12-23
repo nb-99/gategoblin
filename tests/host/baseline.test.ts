@@ -128,10 +128,10 @@ async function exercise(mode: "baseline" | "disconnected" | "screened") {
   }
 }
 
-test("OpenCode 2.5.0 delivers and stores the prompt and read result", async () => {
+test("OpenCode 2.6.7 delivers and stores the prompt and read result", async () => {
   await exercise("baseline");
   console.log(
-    `OpenCode 2.5.0 ${process.platform}/${process.arch}: prompt and read at provider and in persisted history`,
+    `OpenCode 2.6.7 ${process.platform}/${process.arch}: prompt and read at provider and in persisted history`,
   );
 }, 55000);
 

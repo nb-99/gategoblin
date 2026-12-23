@@ -2,9 +2,13 @@
 
 **Hoards secrets. Checks permissions. Has opinions.**
 
-GateGoblin is an experimental OpenCode server plugin. The development build
-screens prompts and [inline text attachments](CONTRIBUTING.md#prompt-admission)
-submitted through `session.prompt`. It blocks other attachments there.
+GateGoblin is an experimental OpenCode server plugin tested on OpenCode 2.6.7.
+The development build screens prompts, [inline text attachments,
+identifiers, mentions, URIs and metadata](CONTRIBUTING.md#prompt-admission)
+submitted through `session.prompt`. Per [MADR 0022](docs/adr/0022-prompt-references.md),
+it defers materialized `@file`, `@dir`, `/skill` and text `media:` contents to
+outgoing model request screening and allows genuine non-text media (images,
+PDFs, audio, video and binary files) unscreened.
 It also checks [direct local tool calls](CONTRIBUTING.md#tool-execution-and-results)
 at `execute.before` and screens terminal text results and errors that reach
 `execute.after`. OpenCode owns argument repair and validation. Values created

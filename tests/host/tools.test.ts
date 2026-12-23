@@ -601,7 +601,7 @@ test("parser and earlier hook errors bypass screening, but an earlier accessor i
         error: true,
         text: `The tool input could not be parsed as JSON, so the call was not executed. Reissue the call with valid JSON arguments.\n\nInput excerpt (first ${truncated.length} of ${truncated.length} characters):\n${truncated}`,
       },
-      // OpenCode 2.5.0 skips GateGoblin entirely on an earlier rejection.
+      // OpenCode 2.6.7 skips GateGoblin entirely on an earlier rejection.
       {
         recordId: "early",
         blocked: true,

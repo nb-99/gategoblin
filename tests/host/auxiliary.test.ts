@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { install } from "./install.ts";
-import { stream } from "./provider.ts";
+import { responseEvents, stream } from "./provider.ts";
 import { createSession, project, record, withServer } from "./server.ts";
 
 const labels = [
@@ -36,7 +36,7 @@ const screened = (label: Label) => sample(label, "[REDACTED]");
 
 // Add text after admission. The two headers independently identify the
 // session model and HTTP hooks, even when the primary turn uses a socket.
-function fixture(root: string, step: boolean) {
+function fixture(root: string) {
   const path = join(root, "auxiliary");
   mkdirSync(path);
   writeFileSync(
@@ -61,15 +61,11 @@ function fixture(root: string, step: boolean) {
       compacted = e.sessionID;
       e.system.push({type:"text", text:text.compact});
     });
-    ${
-      step
-        ? `await hook("experimental.step", e => {
+    await hook("experimental.step", e => {
       if (e.sessionID !== compacted) return;
       compacted = undefined;
       e.messages.push({text:text.reminder,description:"Release reminder"});
-    });`
-        : ""
-    }
+    });
     await hook("prompt", async e => {
       if (e.prompt.text === "Check artifacts") nested = e.sessionID;
       if (e.prompt.text !== "Resume release") return;
@@ -86,35 +82,9 @@ function fixture(root: string, step: boolean) {
   return path;
 }
 
-// The Responses driver uses HTTP for auxiliary calls even when it sends
-// primary turns over WebSocket. Both receive the same text event sequence.
-function events(text: string, n: number) {
-  const response = { id: `resp_${n}` };
-  const item = {
-    id: `msg_${n}`,
-    type: "message",
-    role: "assistant",
-    phase: "final_answer",
-  };
-  const ref = { output_index: 0, item_id: item.id };
-  return [
-    { type: "response.created", response },
-    { type: "response.output_item.added", output_index: 0, item },
-    { type: "response.output_text.delta", ...ref, delta: text },
-    { type: "response.output_text.done", ...ref, text },
-    {
-      type: "response.output_item.done",
-      output_index: 0,
-      item: { ...item, content: [{ type: "output_text", text }] },
-    },
-    { type: "response.completed", response },
-  ];
-}
-
-async function exercise(version: "2.5.0" | "2.6.4", socket: boolean) {
+async function exercise(socket: boolean) {
   using temp = mkdtempDisposableSync(join(tmpdir(), "auxiliary-"));
   const root = realpathSync(temp.path);
-  const step = version === "2.6.4";
   const calls: { kind: string | null; body: string; transport: string }[] = [];
   let hooksAgree = true;
   function answer(body: string, transport: string, kind: string | null) {
@@ -146,7 +116,7 @@ async function exercise(version: "2.5.0" | "2.6.4", socket: boolean) {
       );
       if (!socket) return stream([{ content: text }]);
       return new Response(
-        events(text, calls.length)
+        responseEvents(text, calls.length)
           .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
           .join(""),
         { headers: { "content-type": "text/event-stream" } },
@@ -155,7 +125,7 @@ async function exercise(version: "2.5.0" | "2.6.4", socket: boolean) {
     websocket: {
       message(ws, raw) {
         const text = answer(raw.toString(), "ws", "primary");
-        for (const event of events(text, calls.length))
+        for (const event of responseEvents(text, calls.length))
           ws.send(JSON.stringify(event));
       },
     },
@@ -166,70 +136,64 @@ async function exercise(version: "2.5.0" | "2.6.4", socket: boolean) {
       root,
       socket ? { webSocket: url } : url,
       "unused",
-      fixture(root, step),
+      fixture(root),
       await install(root),
     );
-    await withServer(
-      options,
-      async (api) => {
-        const session = await createSession(api, { title: null });
-        const wait = (path: string) => api(`experimental/${path}/wait`, {});
-        await api(`${session}/prompt`, { text: "Plan release" });
-        await wait(session);
-        const generated = await api(`${session}/generate`, {
-          prompt: sample("session"),
-        });
-        expect(
-          record(generated) &&
-            record(generated.data) &&
-            generated.data.text === "Session result",
-        ).toBeTrue();
-        await api(`${session}/compact`, { delivery: "steer" });
-        await wait(session);
-        const history = await api(`${session}/message`);
-        expect(
-          record(history) &&
-            Array.isArray(history.data) &&
-            history.data.some(
-              (m: unknown) =>
-                record(m) &&
-                m.type === "compaction" &&
-                JSON.stringify(m).includes(sample("summary")),
-            ),
-        ).toBeTrue();
-        await api(`${session}/prompt`, { text: "Resume release" });
-        await wait(session);
-        const child = await createSession(api, {
-          title: "Child",
-          parent: session,
-        });
-        const nested = await createSession(api, {
-          title: "Nested",
-          parent: child,
-        });
-        await api(`${nested}/prompt`, { text: "Check artifacts" });
-        await wait(nested);
-        await wait(child);
-        await wait(session);
-        const info = await api(session);
-        expect(
-          record(info) &&
-            record(info.data) &&
-            info.data.title === "Release plan",
-        ).toBeTrue();
-        expect(
-          JSON.stringify(await api(`${nested}/message`)).includes(
-            sample("handoff"),
+    await withServer(options, async (api) => {
+      const session = await createSession(api, { title: null });
+      const wait = (path: string) => api(`experimental/${path}/wait`, {});
+      await api(`${session}/prompt`, { text: "Plan release" });
+      await wait(session);
+      const generated = await api(`${session}/generate`, {
+        prompt: sample("session"),
+      });
+      expect(
+        record(generated) &&
+          record(generated.data) &&
+          generated.data.text === "Session result",
+      ).toBeTrue();
+      await api(`${session}/compact`, { delivery: "steer" });
+      await wait(session);
+      const history = await api(`${session}/message`);
+      expect(
+        record(history) &&
+          Array.isArray(history.data) &&
+          history.data.some(
+            (m: unknown) =>
+              record(m) &&
+              m.type === "compaction" &&
+              JSON.stringify(m).includes(sample("summary")),
           ),
-        ).toBeTrue();
-        expect(
-          JSON.stringify(await api(`${child}/message`)).includes(
-            "Artifacts verified",
-          ),
-        ).toBeTrue();
-      },
-      version,
-    );
+      ).toBeTrue();
+      await api(`${session}/prompt`, { text: "Resume release" });
+      await wait(session);
+      const child = await createSession(api, {
+        title: "Child",
+        parent: session,
+      });
+      const nested = await createSession(api, {
+        title: "Nested",
+        parent: child,
+      });
+      await api(`${nested}/prompt`, { text: "Check artifacts" });
+      await wait(nested);
+      await wait(child);
+      await wait(session);
+      const info = await api(session);
+      expect(
+        record(info) && record(info.data) && info.data.title === "Release plan",
+      ).toBeTrue();
+      expect(
+        JSON.stringify(await api(`${nested}/message`)).includes(
+          sample("handoff"),
+        ),
+      ).toBeTrue();
+      expect(
+        JSON.stringify(await api(`${child}/message`)).includes(
+          "Artifacts verified",
+        ),
+      ).toBeTrue();
+    });
   } finally {
     await server.stop(true);
   }
@@ -268,7 +232,7 @@ async function exercise(version: "2.5.0" | "2.6.4", socket: boolean) {
       resumed.includes("<conversation-checkpoint>"),
   ).toBeTrue();
   expect(resumed.includes(screened("summary"))).toBeTrue();
-  expect(resumed.includes(screened("reminder"))).toBe(step);
+  expect(resumed.includes(screened("reminder"))).toBeTrue();
   expect(
     turns[2]!.body.includes("Check artifacts") &&
       turns[2]!.body.includes(screened("nested")),
@@ -284,12 +248,9 @@ async function exercise(version: "2.5.0" | "2.6.4", socket: boolean) {
   }
 }
 
-for (const version of ["2.5.0", "2.6.4"] as const) {
-  if (version === "2.6.4" && !process.env.OPENCODE_TEST_HOST_26) continue;
-  for (const socket of [false, true])
-    test(
-      `OpenCode ${version} ${socket ? "Responses" : "Chat"} screens session calls but not stateless generation`,
-      () => exercise(version, socket),
-      60000,
-    );
-}
+for (const socket of [false, true])
+  test(
+    `OpenCode 2.6.7 ${socket ? "Responses" : "Chat"} screens session calls but not stateless generation`,
+    () => exercise(socket),
+    60000,
+  );

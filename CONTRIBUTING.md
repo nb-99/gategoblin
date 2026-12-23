@@ -260,7 +260,7 @@ bun --no-install tests/permissions/replay.ts "$REVIEWER_CHECKOUT" | diff - tests
 
 Run `nix develop -c bun test tests/host` to check the [OpenCode baseline](tests/host/baseline.test.ts)
 for [#6](https://github.com/nb-99/gategoblin/issues/6). The development shell
-pins OpenCode 2.5.0. The test starts a private server in a temporary project
+pins OpenCode 2.6.7. The test starts a private server in a temporary project
 and allows it to read `sample.txt`. A loopback provider checks the prompt
 and tool result. A second server reads both from stored history. A separate
 test disconnects the provider and checks that delivery fails.
@@ -289,20 +289,27 @@ Portable public npm distribution remains deferred under
 
 ### Prompt admission
 
-On OpenCode 2.5.0, the [installed test](tests/host/installed.test.ts) for
-[#16](https://github.com/nb-99/gategoblin/issues/16) checks `session.prompt`
+On OpenCode 2.6.7, the [installed test](tests/host/installed.test.ts) for
+[#16](https://github.com/nb-99/gategoblin/issues/16) and
+[#69](https://github.com/nb-99/gategoblin/issues/69) checks `session.prompt`
 at the inbox, the loopback provider and in history after restart. GateGoblin
-screens the prompt, file names, descriptions and decoded file contents.
+screens the prompt, attachment names, descriptions, mention text, inline text
+`data:` URLs, `file:` and `media:` URIs, URI sources, agent names, skill IDs
+and plain-JSON prompt metadata.
 GateGoblin validates all fields before queuing one request. The scanner checks
 each field separately to preserve its detection context and the original
 fields together to detect repeats. If a file contains styling, the scanner
 also checks the fields together with each unstyled body in its original
 position. The two views never join to each other. All checks run in one
 queue turn and share the five-second attempt limit.
-GateGoblin blocks the submission if a finding crosses a field boundary or
-the combined scan fails to reproduce any individual finding exactly.
+GateGoblin blocks the submission if a finding crosses a field boundary,
+the combined scan fails to reproduce any individual finding exactly, or a
+finding appears in a non-editable identifier, URI or metadata field.
 
-Submit up to 32 inline `data:text/plain` files as UTF-8 without binary controls.
+Submit up to 32 attachments per prompt. Any `data:` URL that OpenCode 2.6.7
+classifies as `text/plain` is screened at admission before storage, even when
+it declares another MIME type such as `image/png` or
+`application/octet-stream`. Inline text must be UTF-8 without binary controls.
 GateGoblin accepts ANSI styling (`ESC [` followed by digits or semicolons and
 `m`), including the optional `ESC [ K` that GNU grep adds after each code.
 GateGoblin preserves files it verifies as clean. It keeps the edited original
@@ -321,34 +328,42 @@ the verified plain copy when only the formatting is affected. Otherwise it
 replaces just that file body with `[REDACTED]`.
 
 Each extra body counts toward the byte limit before GateGoblin decodes the
-next file. The prompt and up to four fields per file use at most 129 fields.
-Use percent encoding or canonical base64. The optional `;charset=utf-8`
-precedes `;base64`. All fields share 15 seconds and an 8 MiB limit, including
-one newline byte between decoded fields for the combined scan.
+next file. Use percent encoding or canonical base64. All admission fields
+share 15 seconds, 1,024 fields and an 8 MiB limit, including one newline byte
+between decoded fields for the combined scan. Non-text `data:` attachments
+follow OpenCode's 20 MiB attachment limit.
 
 OpenCode detects media from the bytes even when a file declares `text/plain`.
-GateGoblin checks original and edited bodies for media signatures such as
-`%PDF-` and `GIF89a`. It rejects logs where escape bytes exceed 30% of the
-UTF-8 bytes, since OpenCode can classify those logs as binary. When updating
-the host, compare its [file](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/mime.ts)
-and [media](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/ai/src/utils/media-type.ts)
+For declared `text/plain`, GateGoblin rejects invalid UTF-8, NUL bytes, media
+signatures such as `%PDF-` and `GIF89a`, and logs where escape bytes exceed
+30% of the UTF-8 bytes, since OpenCode can classify those logs as binary or
+media. When updating the host, compare its
+[file](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/mime.ts)
+and [media](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/ai/src/utils/media-type.ts)
 checks with the [inline decoder](src/adapters/opencode/attachment.ts).
 
-The hook rejects other declared types, file and stored-media references, URI
-sources, agent references, mentions, skills and nonempty prompt metadata.
-OpenCode resolves references after the hook. A failed check blocks the entire
-submission.
+Per [MADR 0022](docs/adr/0022-prompt-references.md), GateGoblin defers
+materialized `file:` (`@file`, `@dir`), `/skill` and text `media:` contents to
+[outgoing model request screening](#outgoing-model-requests), and allows
+genuine non-text media (`image/*`, `application/pdf`, `audio/*`, `video/*`,
+binary `data:` and `media:` references) unscreened. Materialized reference
+contents and staged media enter local session history before outgoing request
+screening, and secrets inside pixels, PDFs or binary media can reach the
+provider unchecked. The hook still rejects unsupported URI schemes, non-plain
+metadata and flagged identifiers, URIs or metadata. A failed check blocks the
+entire submission.
 
 Treat other host versions, later plugin edits, synthetic messages and slash
-commands as unsupported. In an OpenCode 2.5.0 probe before outbound screening,
-`/goal` sent a synthetic marker to the provider and stored it unchanged.
+commands other than `/skill` attachments as unsupported. In an earlier probe
+before outbound screening, `/goal` sent a synthetic marker to the provider and
+stored it unchanged.
 
 ### Tool execution and results
 
-On OpenCode 2.5.0, use direct local tools with JSON arguments, terminal text
+On OpenCode 2.6.7, use direct local tools with JSON arguments, terminal text
 results and no live progress or unscreened permission previews. List
 GateGoblin last in `plugins`. Leave
-OpenCode's built-in [input repair](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/plugin/tool-input-repair.ts)
+OpenCode's built-in [input repair](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/plugin/tool-input-repair.ts)
 enabled. GateGoblin checks the tool name and [JSON arguments](docs/adr/0017-tool-input.md)
 that reach `execute.before`, including decoded keys and strings. OpenCode can
 echo an unknown name in an error without calling `execute.after`. GateGoblin
@@ -356,13 +371,13 @@ blocks flagged or unverifiable calls and never substitutes redacted arguments.
 Supply plain JSON data. Accessors, proxies and custom array iterators can
 hide values from the scanner, so GateGoblin refuses them.
 
-OpenCode can remove undeclared fields before the hook and [decode arguments](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/tool/runtime.ts#L88-L97)
+OpenCode can remove undeclared fields before the hook and [decode arguments](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/tool/runtime.ts#L88-L97)
 after it. GateGoblin cannot see secrets created by a later decoder. OpenCode
 can also store the original call, even when execution was blocked. Check
 [outgoing model requests](#outgoing-model-requests) separately.
 
 Malformed or incomplete tool arguments can bypass both hooks. OpenCode's
-[parser error](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/session/runner/publish-stream-event.ts#L652-L660)
+[parser error](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/runner/publish-stream-event.ts#L652-L660)
 can include up to 2,048 characters of raw input. The installed test confirms
 that a synthetic marker in malformed JSON reaches the client and stored
 history. The outgoing HTTP check redacts the plain marker. GateGoblin
@@ -372,7 +387,7 @@ can receive it unchanged.
 
 In protected deployments, deny the `edit` permission for paths where `write`
 or `edit` would ask for approval. Both tools can include existing file text
-in a [diff preview](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/file-write.ts#L68-L80)
+in a [diff preview](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/file-write.ts#L68-L80)
 before `execute.after`. In a separate installed probe, `permission.asked`
 metadata exposed a synthetic marker to the client for both tools, even though
 the user rejected the calls. An `edit` deny rule prevented both previews.
@@ -381,8 +396,8 @@ Use plugins that finish all argument edits before their hooks return. An
 earlier plugin can still change a nested value through a retained reference
 while GateGoblin scans. Listing GateGoblin last cannot prevent that change.
 
-Disable tools that use [`context.tool.call`](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/tool.ts#L387-L408).
-OpenCode 2.5.0 does not identify nested calls in the hooks. In a separate
+Disable tools that use [`context.tool.call`](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/tool.ts#L387-L408).
+OpenCode 2.6.7 does not identify nested calls in the hooks. In a separate
 probe, a parent tool received `[REDACTED]` or a withholding notice as a
 successful `read` result. A copy tool could write that text to a file.
 GateGoblin cannot enforce this restriction, even with Code Mode disabled.
@@ -413,8 +428,8 @@ even private ones, cause GateGoblin to withhold the result.
 
 For errors, GateGoblin checks the message and metadata together and returns
 only the screened message.
-For native permission denials and corrections, OpenCode 2.5.0 uses private
-[error classes](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/session/to-session-error.ts#L106-L117)
+For native permission denials and corrections, OpenCode 2.6.7 uses private
+[error classes](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/to-session-error.ts#L106-L117)
 to identify `permission.rejected`. GateGoblin preserves that classification
 on a fresh error without copying the original feedback, rules or resources.
 Recheck denial and correction handling on host upgrades.
@@ -433,7 +448,7 @@ a multiline configuration file can turn into one long line and time out.
 
 In protected deployments, deny `execute` for Code Mode and disable tools with
 live progress, including `shell`. OpenCode publishes
-[progress](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/session/runner/publish-stream-event.ts#L585-L596)
+[progress](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/runner/publish-stream-event.ts#L585-L596)
 before the result hook and can include it in failed calls. Provider-hosted
 tools, Code Mode, durable calls and later hook edits are unsupported.
 
@@ -496,7 +511,7 @@ runner, writes the Markdown summary and uploads both JSON Lines artifacts
 ### Outgoing model requests
 
 Run `nix develop --offline -c bun test tests/host/requests.test.ts` to check
-[#18](https://github.com/nb-99/gategoblin/issues/18) on OpenCode 2.5.0. The
+[#18](https://github.com/nb-99/gategoblin/issues/18) on OpenCode 2.6.7. The
 [installed tests](tests/host/requests.test.ts) capture primary text requests
 on two independent loopback routes:
 
@@ -563,19 +578,22 @@ A trusted fixture still counts as a finding. GateGoblin rebuilds the views,
 checks the rewritten wire and repeats the complete joined scan. A replacement
 helper or a new provider attempt starts with full checks.
 
-Treat other providers, non-text inputs, URLs, headers, later edits and
-unverified [auxiliary calls](#auxiliary-model-calls) as unsupported.
+Treat other providers, URLs, headers, later edits and unverified
+[auxiliary calls](#auxiliary-model-calls) as unsupported. Non-text media
+attachments pass through [unscreened](docs/adr/0022-prompt-references.md).
+Because outgoing screening counts both the wire JSON body and decoded strings
+against the 8 MiB request scan budget, cumulative non-resized media above
+roughly 3 MiB raw in active session history is withheld on outgoing requests,
+including later turns that replay that history.
 
-In a separate installed probe on 2.5.0 and 2.6.4, a refused WebSocket
-handshake led to one HTTP `/v1/responses` request. Both hosts sent the
-redacted marker and benign control. Other fallback paths remain unverified.
+In a separate installed probe, a refused WebSocket handshake led to one HTTP
+`/v1/responses` request that sent the redacted marker and benign control.
+Other fallback paths remain unverified.
 
-To include OpenCode 2.6.4, set `OPENCODE_TEST_HOST_26` to its absolute
-executable path before running the test. A second plugin injects a reminder
-through `experimental.step`. With either plugin order, the reminder bypasses
-prompt admission and remains in local history. Both transports redact the
-marker before delivery, including on retry. This test does not change the
-pinned host.
+On OpenCode 2.6.7, the installed test also runs a second plugin that injects a
+reminder through `experimental.step` with either plugin order. The reminder
+bypasses prompt admission and remains in local history. Both transports redact
+the marker before delivery, including on retry.
 
 #### Measure outgoing screening
 
@@ -658,24 +676,24 @@ It peaked at 38.5 MiB on Linux and 62.4 MiB on macOS in clean and marked trials.
 ### Auxiliary model calls
 
 Do not send unscreened content through `ctx.experimental.generate.text`.
-On OpenCode 2.5.0 and 2.6.4, this stateless call skipped the session
+On OpenCode 2.6.7, this stateless call skipped the session
 `generate`, `model.request` and `http.request` hooks. The loopback provider
 received the synthetic marker unchanged. Plugins that use this API need
 their own screening before transmission. This includes any future
 [permission reviewer](https://github.com/nb-99/gategoblin/issues/19).
 
 Run `nix develop --offline -c bun test tests/host/auxiliary.test.ts` for
-[#21](https://github.com/nb-99/gategoblin/issues/21). Set `OPENCODE_TEST_HOST_26`
-as above to include 2.6.4. On macOS arm64, the [installed test](tests/host/auxiliary.test.ts)
-verified these paths on both versions:
+[#21](https://github.com/nb-99/gategoblin/issues/21). The
+[installed test](tests/host/auxiliary.test.ts) verifies these paths on
+OpenCode 2.6.7:
 
 - Automatic titles, manual compaction and `session.generate` ran their
   respective `title`, `compaction` and `generate` hooks, then `model.request`
   and `http.request`. All three used HTTP, even with WebSocket selected for
   OpenAI Responses. The provider received benign text with the markers redacted.
-- The first turn after compaction reused the stored summary. On 2.6.4 it also
-  included an `experimental.step` reminder. The provider received both with
-  their markers redacted.
+- The first turn after compaction reused the stored summary and an
+  `experimental.step` reminder. The provider received both with their markers
+  redacted.
 - A nested session created with `parentID` ran two levels below the root.
   Its request and the parent turn that reused its reply carried redacted
   text. These turns and the post-compaction turn used HTTP for Chat
