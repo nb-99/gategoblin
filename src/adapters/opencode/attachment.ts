@@ -6,6 +6,13 @@ export function unstyled(text: string) {
   return text.replace(/\x1b\[[\d;]*m(?:\x1b\[K)?/g, "");
 }
 
+function hexDigit(code: number) {
+  if (code >= 0x30 && code <= 0x39) return code - 0x30;
+  if (code >= 0x41 && code <= 0x46) return code - 0x37;
+  if (code >= 0x61 && code <= 0x66) return code - 0x57;
+  return -1;
+}
+
 const SCANNABLE_MIME =
   /^(?:text\/|application\/(?:json|xml|yaml|x-yaml|toml|javascript|[a-z0-9.+-]+\+(?:json|xml))$)/;
 
@@ -53,6 +60,8 @@ export function decodeInlineText(
         if (octetStream) return { kind: "passthrough" };
         throw new Error("Reduce scannable inline text to 8 MiB.");
       }
+      if (!payload.isWellFormed() || payload.includes("\0"))
+        return { kind: "passthrough" };
       text = payload;
     } else {
       if (payload.length > maxBytes * 3) {
@@ -70,18 +79,33 @@ export function decodeInlineText(
         if (octetStream) return { kind: "passthrough" };
         throw new Error("Reduce scannable inline text to 8 MiB.");
       }
-      try {
-        text = decodeURIComponent(payload);
-      } catch {
-        return { kind: "passthrough" };
+      if (!payload.isWellFormed()) return { kind: "passthrough" };
+      // WHATWG percent-decoding: decode valid %XX pairs into bytes and leave
+      // stray '%' characters literal so readable text like "100%" is screened
+      // while non-UTF-8 byte escapes like "%FF" still pass through as binary.
+      const raw = Buffer.from(payload, "utf8");
+      let out = 0;
+      for (let i = 0; i < raw.length; i++) {
+        if (raw[i] === 0x25 && i + 2 < raw.length) {
+          const hi = hexDigit(raw[i + 1]!);
+          const lo = hexDigit(raw[i + 2]!);
+          if (hi >= 0 && lo >= 0) {
+            raw[out++] = (hi << 4) | lo;
+            i += 2;
+            continue;
+          }
+        }
+        raw[out++] = raw[i]!;
       }
-      if (Buffer.byteLength(text) > maxBytes) {
+      const decoded = raw.subarray(0, out);
+      if (decoded.length > maxBytes) {
         if (octetStream) return { kind: "passthrough" };
         throw new Error("Reduce scannable inline text to 8 MiB.");
       }
+      if (decoded.includes(0) || !isUtf8(decoded))
+        return { kind: "passthrough" };
+      text = decoded.toString("utf8");
     }
-    if (!text.isWellFormed() || text.includes("\0"))
-      return { kind: "passthrough" };
   }
 
   return { kind: "text", text, mime };

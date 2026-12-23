@@ -1880,8 +1880,8 @@ test("styled bodies retain their neighbors without joining the end of a log to i
     await screenPrompt({ prompt }, scanner);
     expect(prompt.text === "Compare [REDACTED] and [REDACTED]").toBeTrue();
     expect(diagnostics.snapshot()).toMatchObject([
-      { outcome: "clean", fieldsScanned: 3, attempts: 1 },
-      { outcome: "redacted", fieldsScanned: 3, attempts: 1 },
+      { outcome: "clean", fieldsScanned: 4, attempts: 1 },
+      { outcome: "redacted", fieldsScanned: 4, attempts: 1 },
     ]);
   } finally {
     await scanner.close();
@@ -2349,6 +2349,68 @@ test("outgoing request screening skips base64 media payloads without exempting t
         b64Marker,
         {
           model: "m",
+          messages: [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "document",
+                  source: {
+                    type: "base64",
+                    media_type: "application/pdf+json",
+                    data: b64Marker,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        b64Marker,
+        {
+          model: "m",
+          response_format: {
+            type: "json_schema",
+            json_schema: {
+              name: "out",
+              schema: {
+                examples: [
+                  {
+                    inlineData: { mimeType: "image/png", data: b64Marker },
+                  },
+                ],
+              },
+            },
+          },
+          messages: [{ role: "user", content: "hi" }],
+        },
+      ],
+      [
+        b64Marker,
+        {
+          model: "m",
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  functionResponse: {
+                    name: "inspect",
+                    response: {
+                      inlineData: { mimeType: "image/png", data: b64Marker },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        b64Marker,
+        {
+          model: "m",
           contents: [
             {
               role: "model",
@@ -2460,6 +2522,11 @@ test("tool execute.after preserves empty and media-only results and drops non-pl
             mime: "application/json; charset=utf-8",
             uri: `data:;base64,${Buffer.from(JSON.stringify({ token: fixture })).toString("base64")}`,
           },
+          {
+            type: "file",
+            mime: "text/plain",
+            uri: `data:text/plain,usage 100% token=${fixture}`,
+          },
         ],
       },
     };
@@ -2486,19 +2553,43 @@ test("tool execute.after preserves empty and media-only results and drops non-pl
           mime: "application/json; charset=utf-8",
           uri: `data:application/json;base64,${Buffer.from('{"token":"[REDACTED]"}').toString("base64")}`,
         },
+        {
+          type: "file",
+          mime: "text/plain",
+          uri: `data:text/plain;base64,${Buffer.from("usage 100% token=[REDACTED]").toString("base64")}`,
+        },
       ],
     });
 
-    // Non-protocol content block types are withheld.
-    const unknownEvent: {
-      status: "completed";
-      result: { content: unknown };
-    } = {
-      status: "completed",
-      result: { content: [{ type: "resource", text: fixture }] },
-    };
-    await after(unknownEvent);
-    expect(unknownEvent.result.content).toContain("GateGoblin withheld");
+    // Flagged data: URI headers, flagged MIME descriptors and non-protocol
+    // content block types are withheld.
+    for (const content of [
+      [
+        {
+          type: "file",
+          mime: "application/pdf",
+          uri: `data:application/pdf;name=${fixture};base64,JVBERi0xLjQ=`,
+        },
+      ],
+      [
+        {
+          type: "file",
+          mime: `application/x-${fixture}`,
+          uri: "data:application/octet-stream;base64,/w==",
+        },
+      ],
+      [{ type: "resource", text: fixture }],
+    ]) {
+      const withheldEvent: {
+        status: "completed";
+        result: { content: unknown };
+      } = {
+        status: "completed",
+        result: { content },
+      };
+      await after(withheldEvent);
+      expect(withheldEvent.result.content).toContain("GateGoblin withheld");
+    }
   } finally {
     await scanner.close();
   }

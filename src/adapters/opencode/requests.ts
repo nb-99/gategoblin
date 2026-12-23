@@ -14,7 +14,7 @@ const MAX_REQUEST_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUE_BYTES = 128 * 1024 * 1024;
 const NON_TEXT_DATA_URL =
   /^data:(?:(?:image|audio|video)\/[a-z0-9.+-]+|application\/pdf);base64,/i;
-const NON_TEXT_MIME = /^(?:image\/|audio\/|video\/|application\/pdf\b)/i;
+const NON_TEXT_MIME = /^(?:image\/|audio\/|video\/|application\/pdf(?:$|;))/i;
 const NON_BASE64 = /[^A-Za-z0-9+/=]/;
 
 // Read the actual body, not a declared Content-Length. A preceding plugin can
@@ -301,15 +301,22 @@ function prepare(scanner: Scanner, wire: string) {
     } else if (isRecord(item)) {
       for (const childKey of Object.keys(item)) {
         const child = item[childKey];
-        // Exclude metadata, tool schemas, Gemini functionCall/args and
-        // Anthropic tool_use.input (object); keep Responses input arrays.
+        // Only enter media-skip mode under top-level message arrays
+        // (Chat/Anthropic messages, Responses input array, Gemini contents),
+        // and turn it off for metadata, tool inputs and Gemini call/response
+        // payloads inside them.
         const childAllowsMedia =
-          allowMedia &&
-          childKey !== "metadata" &&
-          childKey !== "tools" &&
-          childKey !== "functionCall" &&
-          childKey !== "args" &&
-          !(childKey === "input" && isRecord(child));
+          item === value
+            ? (childKey === "messages" ||
+                childKey === "input" ||
+                childKey === "contents") &&
+              Array.isArray(child)
+            : allowMedia &&
+              childKey !== "metadata" &&
+              childKey !== "functionCall" &&
+              childKey !== "functionResponse" &&
+              childKey !== "args" &&
+              !(childKey === "input" && isRecord(child));
         if (childAllowsMedia && isRecord(child)) {
           if (childKey === "image_url") imageUrlParents.add(child);
           else if (childKey === "file") fileParents.add(child);

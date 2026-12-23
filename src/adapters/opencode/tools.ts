@@ -261,6 +261,9 @@ export async function registerToolScreening(
             mime,
             ...(name !== undefined && { name }),
           };
+          fileBytes += Buffer.byteLength(mime) + 1;
+          fileFields.push(mime);
+          fileEdits.push(null);
           if (name !== undefined) {
             fileBytes += Buffer.byteLength(name) + 1;
             fileFields.push(name);
@@ -269,6 +272,13 @@ export async function registerToolScreening(
             });
           }
           if (uri.startsWith("data:")) {
+            const comma = uri.indexOf(",");
+            const header = comma === -1 ? uri : uri.slice(0, comma);
+            fileBytes += Buffer.byteLength(header) + 1;
+            fileFields.push(header);
+            fileEdits.push(null);
+            if (blockFields(texts.length) + fileFields.length > MAX_FIELDS)
+              return scanner.recordFieldLimit();
             const budget = MAX_INPUT_BYTES - usedBytes();
             if (budget < 0) return;
             const inline = decodeInlineText(uri, budget, mime);

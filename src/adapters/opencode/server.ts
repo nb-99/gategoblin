@@ -92,6 +92,8 @@ export async function screenPrompt(
     if (file.source?.type === "uri") protect(file.source.uri);
     const { uri } = file;
     if (uri.startsWith("data:")) {
+      const comma = uri.indexOf(",");
+      protect(comma === -1 ? uri : uri.slice(0, comma));
       const attachment = decodeInlineText(uri, remaining);
       if (attachment.kind === "text") {
         const { text, mime } = attachment;

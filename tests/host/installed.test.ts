@@ -162,7 +162,7 @@ test("attachment failures discard both attempts and admit only a fresh prompt af
         binary,
         `
         ${passReadiness}
-        if(id===4 && length===${Buffer.byteLength(marker)}) {
+        if(id===5 && length===${Buffer.byteLength(marker)}) {
           const fs=await import("node:fs");
           const path=${JSON.stringify(attempts)};
           fs.appendFileSync(path,"x");

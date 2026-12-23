@@ -17,9 +17,9 @@ test("admission reserves both styled views before decoding another file or submi
       return Promise.resolve({ kind: "clean" as const, fields: [...fields] });
     },
   };
-  // One prompt byte, two separators and five styling bytes leave two equal bodies.
+  // One prompt byte, 15 header bytes, three separators and five styling bytes leave two equal bodies.
   const file = {
-    uri: "data:text/plain,\x1b[31m" + "x".repeat((MAX_INPUT_BYTES - 8) / 2),
+    uri: "data:text/plain,\x1b[31m" + "x".repeat((MAX_INPUT_BYTES - 24) / 2),
   };
   await screenPrompt({ prompt: { text: "x", files: [file] } }, scanner);
   expect(submissions).toBe(1);
@@ -98,12 +98,21 @@ test("decodeInlineText screens declared text and passes non-scannable media and 
       "application/json; charset=utf-8",
     ),
   ).toEqual({ kind: "text", text: '{"a":1}', mime: "application/json" });
-  // Non-UTF-8 or NUL-containing data:text/plain is non-scannable binary and passes through.
+  // Non-UTF-8 or NUL-containing data:text/plain is non-scannable binary and passes through,
+  // while readable text with stray '%' stays decoded and scannable.
   expect(decodeInlineText("data:text/plain;base64,/w==", 64)).toEqual({
+    kind: "passthrough",
+  });
+  expect(decodeInlineText("data:text/plain,%FF", 64)).toEqual({
     kind: "passthrough",
   });
   expect(decodeInlineText("data:text/plain,%00binary", 64)).toEqual({
     kind: "passthrough",
+  });
+  expect(decodeInlineText("data:text/plain,usage 100% ok", 64)).toEqual({
+    kind: "text",
+    text: "usage 100% ok",
+    mime: "text/plain",
   });
   // Structured text MIME subtypes (JSON, YAML, XML) are decoded as text,
   // while non-text media (including SVG and archives) pass through untouched.
@@ -258,6 +267,18 @@ test("screenPrompt screens references, mentions, skills, agents and plain JSON m
       prompt: {
         text: "SECRET_VALUE",
         skills: [{ id: skillID("SECRET_VALUE") }],
+      },
+    },
+    {
+      prompt: {
+        text: "SECRET_VALUE",
+        files: [{ uri: "data:text/plain;name=SECRET_VALUE,hello" }],
+      },
+    },
+    {
+      prompt: {
+        text: "SECRET_VALUE",
+        files: [{ uri: "data:application/x-SECRET_VALUE;base64,/w==" }],
       },
     },
     {
