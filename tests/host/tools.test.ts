@@ -10,11 +10,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AGENT_GUIDANCE } from "../../src/adapters/opencode/server.ts";
 import { passReadiness, writeHelper } from "../scanner-fixture.ts";
 import { failureReport } from "../property-failure.ts";
 import { syntheticMarkers } from "../screening-corpus.ts";
 import { install } from "./install.ts";
-import { completion } from "./provider.ts";
+import { completion, containsText } from "./provider.ts";
 import {
   createSession,
   project,
@@ -298,6 +299,14 @@ async function verifyTools(
           const next = requests[1];
           if (!record(next) || !Array.isArray(next.messages))
             throw new Error("Missing model reuse");
+          expect(
+            next.messages.some(
+              (m: unknown) =>
+                record(m) &&
+                m.role === "system" &&
+                containsText(m.content, AGENT_GUIDANCE),
+            ),
+          ).toBeTrue();
           const result: unknown = next.messages.find(
             (m: unknown) =>
               record(m) &&

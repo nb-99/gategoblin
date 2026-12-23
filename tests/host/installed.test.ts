@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AGENT_GUIDANCE } from "../../src/adapters/opencode/server.ts";
 import { passReadiness, writeHelper } from "../scanner-fixture.ts";
 import { syntheticMarkers } from "../screening-corpus.ts";
 import { install } from "./install.ts";
@@ -54,6 +55,12 @@ test("the installed plugin screens prompts and owns one helper per lifecycle", a
         !text.includes(marker) &&
         record(body) &&
         Array.isArray(body.messages) &&
+        body.messages.some(
+          (m: unknown) =>
+            record(m) &&
+            m.role === "system" &&
+            containsText(m.content, AGENT_GUIDANCE),
+        ) &&
         body.messages.some(
           (m: unknown) =>
             record(m) && m.role === "user" && containsText(m.content, expected),
